@@ -1,0 +1,236 @@
+"""저장한 공고를 SQLite 데이터베이스에 보관합니다.
+
+- 파일: data/auto_spec.db (환경 변수 AUTO_SPEC_DB로 바꿀 수 있음). .gitignore에 들어 있어 GitHub에 올라가지 않습니다.
+- 방문자(브라우저)마다 무작위 식별 번호(user_id)를 두고, 그 번호별로 따로 저장합니다.
+  웹사이트는 여러 사람이 파일 하나를 함께 쓰므로, 서로의 목록이 섞이지 않게 하기 위해서입니다.
+- Streamlit Cloud는 서버가 다시 시작되면 파일이 지워집니다. 그래서 app.py는 브라우저에도 백업을 두고,
+  데이터베이스가 비어 있으면 백업에서 되살립니다(sync_browser_storage).
+- 계정(선택): accounts(아이디·비밀번호 해시)와 sessions(로그인 유지 토큰의 해시) 테이블.
+  로그인하면 공고 목록 주인이 브라우저 번호 대신 'acct-아이디'가 되어 여러 기기에서 같은 목록을 봅니다.
+  비밀번호는 scrypt 해시(+무작위 소금)로만, 로그인 토큰은 SHA-256 해시로만 저장합니다.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import sqlite3
+import threading
+from contextlib import closing
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+DEFAULT_DB = Path(__file__).resolve().parent / "data" / "auto_spec.db"
+USER_ID_PATTERN = re.compile(r"[A-Za-z0-9-]{16,64}|acct-[a-z0-9_]{4,20}")  # 브라우저 번호 또는 계정
+USERNAME_PATTERN = re.compile(r"[a-z0-9_]{4,20}")  # 아이디: 영문 소문자·숫자·밑줄 4~20자
+MIN_PASSWORD = 8
+SESSION_DAYS = 30
+_lock = threading.Lock()  # Streamlit은 방문자마다 다른 스레드에서 돌아서 쓰기를 한 줄로 세움
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS records (
+    user_id   TEXT NOT NULL,              -- 방문자(브라우저) 식별 번호
+    id        TEXT NOT NULL,              -- 공고 기록 번호
+    position  INTEGER NOT NULL,           -- 저장한 순서(목록 순서 유지용)
+    url       TEXT NOT NULL DEFAULT '',   -- 공고 원문 주소
+    title     TEXT NOT NULL DEFAULT '',   -- 페이지 제목
+    saved_at  TEXT,                       -- 저장 시각
+    status    TEXT NOT NULL DEFAULT '관심', -- 진행 상태: 관심 / 지원 예정 / 지원 완료
+    example   INTEGER NOT NULL DEFAULT 0, -- 예시 공고 여부
+    source    TEXT NOT NULL DEFAULT '',   -- 예시 공고를 가져온 사이트
+    info      TEXT NOT NULL,              -- AI가 정리한 항목(JSON)
+    PRIMARY KEY (user_id, id)
+);
+CREATE INDEX IF NOT EXISTS idx_records_user ON records (user_id, position);
+CREATE TABLE IF NOT EXISTS accounts (
+    username   TEXT PRIMARY KEY,           -- 아이디
+    pw_hash    TEXT NOT NULL,              -- scrypt 해시 (원래 비밀번호는 저장하지 않음)
+    salt       TEXT NOT NULL,              -- 사람마다 다른 무작위 값
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,           -- 로그인 유지 토큰의 SHA-256 (토큰 원본은 브라우저에만)
+    username   TEXT NOT NULL REFERENCES accounts(username) ON DELETE CASCADE,
+    expires_at TEXT NOT NULL
+);
+"""
+
+
+def db_path() -> Path:
+    return Path(os.getenv("AUTO_SPEC_DB") or DEFAULT_DB)
+
+
+def _connect() -> sqlite3.Connection:
+    path = db_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path, timeout=10)
+    conn.execute("PRAGMA journal_mode=WAL")  # 읽는 사람과 쓰는 사람이 서로 기다리지 않게
+    conn.executescript(SCHEMA)
+    return conn
+
+
+def valid_user_id(user_id: str | None) -> bool:
+    return bool(user_id) and bool(USER_ID_PATTERN.fullmatch(user_id))
+
+
+def load_records(user_id: str) -> list[dict]:
+    """한 방문자가 저장한 공고를 저장 순서대로 돌려줍니다."""
+    if not valid_user_id(user_id):
+        return []
+    with _lock, closing(_connect()) as conn:
+        rows = conn.execute(
+            "SELECT id, url, title, saved_at, status, example, source, info "
+            "FROM records WHERE user_id = ? ORDER BY position",
+            (user_id,),
+        ).fetchall()
+    records = []
+    for rid, url, title, saved_at, status, example, source, info in rows:
+        try:
+            info_dict = json.loads(info)
+        except ValueError:
+            continue
+        record = {"id": rid, "url": url, "title": title, "saved_at": saved_at,
+                  "status": status, "info": info_dict}
+        if example:
+            record.update(example=True, source=source)
+        records.append(record)
+    return records
+
+
+def replace_records(user_id: str, records: list[dict]) -> None:
+    """한 방문자의 저장 목록을 통째로 바꿉니다(저장·삭제·수정·상태 변경 모두 이 함수 하나로).
+    한 번의 거래(transaction)로 처리해서 중간에 실패하면 이전 상태가 그대로 남습니다."""
+    if not valid_user_id(user_id):
+        return
+    rows = [
+        (user_id, str(r["id"]), position, r.get("url") or "", r.get("title") or "", r.get("saved_at"),
+         r.get("status") or "관심", 1 if r.get("example") else 0, r.get("source") or "",
+         json.dumps(r.get("info") or {}, ensure_ascii=False))
+        for position, r in enumerate(records)
+        if r.get("id")
+    ]
+    with _lock, closing(_connect()) as conn, conn:
+        conn.execute("DELETE FROM records WHERE user_id = ?", (user_id,))
+        conn.executemany(
+            "INSERT OR REPLACE INTO records "
+            "(user_id, id, position, url, title, saved_at, status, example, source, info) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            rows,
+        )
+
+
+def count_records(user_id: str) -> int:
+    if not valid_user_id(user_id):
+        return 0
+    with _lock, closing(_connect()) as conn:
+        return conn.execute("SELECT COUNT(*) FROM records WHERE user_id = ?", (user_id,)).fetchone()[0]
+
+
+# ── 계정 ────────────────────────────────────────────────
+class AccountError(Exception):
+    """화면에 그대로 보여 줄 수 있는 계정 관련 안내."""
+
+
+def account_owner(username: str) -> str:
+    """로그인한 사람의 공고 목록 주인 번호."""
+    return f"acct-{username}"
+
+
+def _hash_password(password: str, salt: bytes) -> str:
+    return hashlib.scrypt(password.encode("utf-8"), salt=salt, n=2**14, r=8, p=1, dklen=32).hex()
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _check_new_password(password: str) -> None:
+    if len(password) < MIN_PASSWORD:
+        raise AccountError(f"비밀번호는 {MIN_PASSWORD}자 이상이어야 해요.")
+    if len(password) > 128:
+        raise AccountError("비밀번호가 너무 길어요 (128자까지).")
+
+
+def create_account(username: str, password: str) -> None:
+    username = (username or "").strip().lower()
+    if not USERNAME_PATTERN.fullmatch(username):
+        raise AccountError("아이디는 영문 소문자·숫자·밑줄(_)로 4~20자예요.")
+    _check_new_password(password)
+    salt = secrets.token_bytes(16)
+    try:
+        with _lock, closing(_connect()) as conn, conn:
+            conn.execute("INSERT INTO accounts (username, pw_hash, salt, created_at) VALUES (?, ?, ?, ?)",
+                         (username, _hash_password(password, salt), salt.hex(), _now().isoformat(timespec="seconds")))
+    except sqlite3.IntegrityError as error:
+        raise AccountError("이미 있는 아이디예요. 다른 아이디를 써 주세요.") from error
+
+
+def verify_login(username: str, password: str) -> bool:
+    username = (username or "").strip().lower()
+    with _lock, closing(_connect()) as conn:
+        row = conn.execute("SELECT pw_hash, salt FROM accounts WHERE username = ?", (username,)).fetchone()
+    if not row:
+        _hash_password(password or "", b"0" * 16)  # 없는 아이디도 시간이 비슷하게 걸리도록
+        return False
+    return hmac.compare_digest(row[0], _hash_password(password or "", bytes.fromhex(row[1])))
+
+
+def change_password(username: str, old_password: str, new_password: str) -> None:
+    if not verify_login(username, old_password):
+        raise AccountError("현재 비밀번호가 맞지 않아요.")
+    _check_new_password(new_password)
+    salt = secrets.token_bytes(16)
+    with _lock, closing(_connect()) as conn, conn:
+        conn.execute("UPDATE accounts SET pw_hash = ?, salt = ? WHERE username = ?",
+                     (_hash_password(new_password, salt), salt.hex(), username))
+        conn.execute("DELETE FROM sessions WHERE username = ?", (username,))  # 다른 기기 로그인도 모두 끊음
+
+
+def account_info(username: str) -> dict | None:
+    with _lock, closing(_connect()) as conn:
+        row = conn.execute("SELECT username, created_at FROM accounts WHERE username = ?", (username,)).fetchone()
+    return {"username": row[0], "created_at": row[1]} if row else None
+
+
+def delete_account(username: str) -> None:
+    """계정과 그 계정의 공고 목록, 로그인 기록을 모두 지웁니다."""
+    with _lock, closing(_connect()) as conn, conn:
+        conn.execute("DELETE FROM sessions WHERE username = ?", (username,))
+        conn.execute("DELETE FROM records WHERE user_id = ?", (account_owner(username),))
+        conn.execute("DELETE FROM accounts WHERE username = ?", (username,))
+
+
+# ── 로그인 유지 (브라우저에 토큰 원본, 데이터베이스에는 해시만) ──
+def _token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def create_session(username: str) -> str:
+    token = secrets.token_urlsafe(32)
+    expires = (_now() + timedelta(days=SESSION_DAYS)).isoformat(timespec="seconds")
+    with _lock, closing(_connect()) as conn, conn:
+        conn.execute("DELETE FROM sessions WHERE expires_at < ?", (_now().isoformat(timespec="seconds"),))
+        conn.execute("INSERT INTO sessions (token_hash, username, expires_at) VALUES (?, ?, ?)",
+                     (_token_hash(token), username, expires))
+    return token
+
+
+def user_from_session(token: str | None) -> str | None:
+    if not token or len(token) > 200:
+        return None
+    with _lock, closing(_connect()) as conn:
+        row = conn.execute("SELECT username, expires_at FROM sessions WHERE token_hash = ?",
+                           (_token_hash(token),)).fetchone()
+    if not row or row[1] < _now().isoformat(timespec="seconds"):
+        return None
+    return row[0]
+
+
+def end_session(token: str | None) -> None:
+    if token:
+        with _lock, closing(_connect()) as conn, conn:
+            conn.execute("DELETE FROM sessions WHERE token_hash = ?", (_token_hash(token),))

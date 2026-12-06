@@ -11,3 +11,6 @@ saved_contests.json
 # 테스트 중 잠깐 생기는 파일
 _test_app_copy.py
 .pytest_cache/
+
+# SQLite 데이터베이스 (방문자 저장 목록, 개인 데이터)
+data/

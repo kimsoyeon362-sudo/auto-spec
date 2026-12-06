@@ -218,3 +218,88 @@ def test_logo_opens_first_screen_and_back():
     assert any("공모전 공고, 링크 하나로" in m.value for m in at.markdown)  # 로고 → 첫 화면
     run(button(at, "내 보관함 보기 (1)").click())
     assert at.session_state["show_home"] is False
+
+
+def _fake_browser(monkeypatch, uid, backup):
+    """브라우저 저장소 컴포넌트를 흉내 냅니다: 처음부터 uid와 백업을 돌려주는 것처럼."""
+    import json as _json
+    import streamlit.components.v1 as components_v1
+
+    def declare(name, path=None, url=None):
+        def component(**kwargs):
+            if name == "local_storage":
+                return {"uid": uid, "data": _json.dumps(backup, ensure_ascii=False) if backup else None}
+            return kwargs.get("default")
+        return component
+
+    monkeypatch.setattr(components_v1, "declare_component", declare)
+
+
+def test_saved_list_goes_to_sqlite_and_comes_back(monkeypatch, tmp_path):
+    import storage
+    monkeypatch.setenv("AUTO_SPEC_DB", str(tmp_path / "app.db"))
+    uid = "33333333-aaaa-4bbb-8ccc-000000000003"
+
+    # 1) 데이터베이스는 비어 있고 브라우저 백업만 있음 (서버가 다시 시작된 상황) → 백업에서 되살려 DB에 저장
+    _fake_browser(monkeypatch, uid, [record("a", "백업에 있던 공모전")])
+    at = run(AppTest.from_file(APP, default_timeout=60))
+    run(at)  # 불러온 뒤 다시 그리는 차례
+    assert [r["id"] for r in storage.load_records(uid)] == ["a"]
+
+    # 2) 진행 상태를 바꾸면 SQLite에도 반영
+    at.session_state["saved"][0]["status"] = "지원 예정"
+    run(at)
+    assert storage.load_records(uid)[0]["status"] == "지원 예정"
+
+    # 3) 새 접속, 브라우저 백업 없음 → SQLite에서 불러옴
+    _fake_browser(monkeypatch, uid, [])
+    at2 = run(AppTest.from_file(APP, default_timeout=60))
+    run(at2)
+    assert [r["info"]["competition_name"] for r in at2.session_state["saved"]] == ["백업에 있던 공모전"]
+    assert at2.session_state["saved"][0]["status"] == "지원 예정"
+
+
+def test_signup_moves_guest_list_into_account_and_logout(monkeypatch, tmp_path):
+    import storage
+    monkeypatch.setenv("AUTO_SPEC_DB", str(tmp_path / "acct.db"))
+    uid = "44444444-aaaa-4bbb-8ccc-000000000004"
+    _fake_browser(monkeypatch, uid, [record("g", "손님일 때 저장한 공모전")])
+    at = run(AppTest.from_file(APP, default_timeout=60))
+    run(at)
+
+    run(next(b for b in at.button if b.key == "login_open").click())     # 사이드바 '로그인 / 회원가입'
+    assert at.session_state["page"] == "login"
+    at.text_input(key="signup_id").input("tester_01")
+    at.text_input(key="signup_pw").input("password-123")
+    at.text_input(key="signup_pw2").input("password-123")
+    run(next(b for b in at.button if b.label == "가입하기").click())
+    assert at.session_state["user"] == "tester_01"
+    assert at.session_state["token"]                                     # 로그인 유지 토큰 발급
+    owner = storage.account_owner("tester_01")
+    assert [r["id"] for r in storage.load_records(owner)] == ["g"]       # 손님 목록이 계정으로
+
+    run(next(b for b in at.button if b.key == "profbtn").click())        # '내 계정'
+    page = " ".join(m.value for m in at.markdown)
+    assert "tester_01" in page and "저장한 공고" in page
+    run(button(at, "로그아웃").click())
+    assert at.session_state["user"] is None
+    assert storage.user_from_session(at.session_state["token"] or "x") is None
+
+
+def test_wrong_password_is_limited(monkeypatch, tmp_path):
+    import storage
+    monkeypatch.setenv("AUTO_SPEC_DB", str(tmp_path / "limit.db"))
+    storage.create_account("victim", "password-123")
+    _fake_browser(monkeypatch, "55555555-aaaa-4bbb-8ccc-000000000005", [])
+    at = run(AppTest.from_file(APP, default_timeout=60))
+    run(at)
+    run(next(b for b in at.button if b.key == "login_open").click())
+    for _ in range(6):
+        at.text_input(key="login_id").input("victim")
+        at.text_input(key="login_pw").input("wrong-guess")
+        run(next(b for b in at.button if b.label == "로그인").click())
+    assert at.session_state["login_fails"] == 5                         # 5번 넘게는 시도조차 안 함
+    assert any("너무 많이" in e.value for e in at.error)
+    at.text_input(key="login_pw").input("password-123")                 # 맞는 비밀번호도 이번 접속에선 막힘
+    run(next(b for b in at.button if b.label == "로그인").click())
+    assert at.session_state["user"] is None

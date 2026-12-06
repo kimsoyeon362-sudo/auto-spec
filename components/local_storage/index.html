@@ -1,15 +1,20 @@
 <!doctype html>
 <!--
-  저장한 공고 목록을 방문자 브라우저(localStorage)에 보관하는 아주 작은 Streamlit 컴포넌트.
-  - 처음 그려질 때 한 번: 저장된 값을 읽어 파이썬으로 보냄 → {"data": 문자열 또는 null}
-  - 그 뒤로는 파이썬이 args.save로 넘긴 값을 저장만 함
-  서버에는 아무것도 남지 않고, 같은 브라우저에서 다시 열면 목록이 돌아옵니다.
+  방문자 브라우저(localStorage)와 이야기하는 아주 작은 Streamlit 컴포넌트.
+  - 처음 그려질 때 한 번: 이 브라우저의 식별 번호(uid)와 백업해 둔 목록을 파이썬으로 보냄
+      → {"uid": 무작위 번호, "data": 백업 문자열 또는 null}
+    uid가 없으면 새로 만들어 보관합니다. 서버의 SQLite에서 이 번호별로 목록을 따로 저장합니다.
+  - 로그인 유지: args.token이 문자열이면 저장, 빈 문자열이면 지움(로그아웃). 처음 보고할 때 token도 함께 보냄
+  - 그 뒤로는 파이썬이 args.save로 넘긴 목록을 백업으로 저장만 함
+    (서버가 다시 시작돼 SQLite 파일이 지워져도 이 백업으로 되살림)
 -->
 <html>
 <head><meta charset="utf-8"></head>
 <body style="margin:0">
 <script>
   const KEY = "auto-spec:saved";
+  const UID_KEY = "auto-spec:uid";
+  const TOKEN_KEY = "auto-spec:token";
   let reported = false;
 
   function send(type, data) {
@@ -20,15 +25,43 @@
     try { return window.localStorage.getItem(KEY); } catch (e) { return null; }
   }
 
+  function newUid() {
+    if (window.crypto && window.crypto.randomUUID) return window.crypto.randomUUID();
+    const bytes = new Uint8Array(16);
+    window.crypto.getRandomValues(bytes);
+    return Array.from(bytes, function (b) { return b.toString(16).padStart(2, "0"); }).join("");
+  }
+
+  function readUid() {
+    try {
+      let uid = window.localStorage.getItem(UID_KEY);
+      if (!uid) {
+        uid = newUid();
+        window.localStorage.setItem(UID_KEY, uid);
+      }
+      return uid;
+    } catch (e) {
+      return null;  // 저장소가 막힌 브라우저: 이번 접속 동안만 기억
+    }
+  }
+
   window.addEventListener("message", function (event) {
     if (event.data.type !== "streamlit:render") return;
     const args = event.data.args || {};
+    if (typeof args.token === "string") {
+      try {
+        if (args.token) window.localStorage.setItem(TOKEN_KEY, args.token);
+        else window.localStorage.removeItem(TOKEN_KEY);
+      } catch (e) { /* 저장소가 막힌 브라우저 */ }
+    }
     if (typeof args.save === "string") {
       try { window.localStorage.setItem(KEY, args.save); } catch (e) { /* 저장 공간 부족·차단 시 무시 */ }
     }
     if (!reported) {
       reported = true;
-      send("streamlit:setComponentValue", { value: { data: readStored() }, dataType: "json" });
+      let token = null;
+      try { token = window.localStorage.getItem(TOKEN_KEY); } catch (e) { token = null; }
+      send("streamlit:setComponentValue", { value: { uid: readUid(), data: readStored(), token: token }, dataType: "json" });
     }
   });
 

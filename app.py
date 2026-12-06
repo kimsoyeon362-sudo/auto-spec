@@ -54,6 +54,7 @@ from extractor import (  # noqa: E402
 from extractor import _fix_contradictions as fix_contradictions  # noqa: E402
 from fetcher import fetch_html, fetch_image, fetch_rendered_text, normalize_url  # noqa: E402
 from parser import ImageOnlyError, ParseError, ScriptRenderedError, parse_html  # noqa: E402
+import storage  # noqa: E402  (SQLite 저장)
 
 
 # ── 색·항목 정의 (ui.py와 동일) ──────────────────────────
@@ -230,6 +231,37 @@ st.markdown(
     .site-list .site-note {{ font-size: 0.68rem; color: {FAINT}; background: {SUBTLE}; border-radius: 4px;
         padding: 0 0.3rem; }}
     .site-list .ext {{ margin-left: auto; color: {MUTED}; font-size: 0.75rem; }}
+
+    /* 프로필(사이드바 위) */
+    .avatar {{ display: inline-flex; align-items: center; justify-content: center; flex: none;
+        width: 28px; height: 28px; border-radius: 50%; background: {ACCENT}; color: #FFFFFF;
+        font-size: 0.8rem; font-weight: 700; }}
+    .avatar.lg {{ width: 52px; height: 52px; font-size: 1.3rem; }}
+    [class*="st-key-profile"] {{ position: relative; gap: 0; padding: 0.45rem 0.6rem; border-radius: 8px;
+        border: 1px solid {BORDER}; background: {BG}; margin-top: 0.4rem; }}
+    [class*="st-key-profile"]:hover {{ border-color: {STRONG}; }}
+    .st-key-profile_sel {{ border-color: {ACCENT}; }}
+    [class*="st-key-profile"] .stElementContainer {{ position: static !important; }}
+    [class*="st-key-profile"] .stButton {{ position: absolute; inset: 0; z-index: 2; width: auto !important; }}
+    [class*="st-key-profile"] .stButton button {{ width: 100%; height: 100%; opacity: 0; cursor: pointer; }}
+    .profile-row {{ display: flex; align-items: center; gap: 0.6rem; }}
+    .profile-name {{ font-weight: 600; font-size: 0.9rem; color: {TEXT}; line-height: 1.2; }}
+    .profile-sub {{ font-size: 0.72rem; color: {MUTED}; }}
+    .st-key-login_box {{ margin-top: 0.4rem; }}
+
+    /* 로그인·계정 화면 */
+    .st-key-auth_wrap {{ max-width: 440px; margin-top: 1rem; }}
+    .st-key-account_wrap {{ max-width: 720px; }}
+    .account-head {{ display: flex; align-items: center; gap: 0.9rem; margin-bottom: 1rem; }}
+    .account-stats {{ display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.6rem; }}
+    .account-stats .cell {{ background: {CELL}; border: 1px solid {BORDER}; border-radius: 10px; padding: 0.8rem 1rem; }}
+    .account-stats .label {{ font-size: 0.75rem; color: {MUTED}; }}
+    .account-stats .num {{ font-size: 1.5rem; font-weight: 700; color: {TEXT}; font-variant-numeric: tabular-nums; }}
+    .pilot-note {{ margin-top: 1.2rem; font-size: 0.78rem; color: {MUTED}; line-height: 1.5; }}
+    .st-key-danger button {{ border-color: {URGENT_BORDER}; }}
+    .st-key-danger button p {{ color: {URGENT}; }}
+    .st-key-danger button:hover {{ background: {URGENT_BG}; border-color: {URGENT}; }}
+    @media (max-width: 640px) {{ .account-stats {{ grid-template-columns: repeat(2, 1fr); }} }}
 
     /* 사이드바 아래 도구: 바닥에 붙어 늘 보임 */
     /* Streamlit이 이 묶음을 같은 크기의 바깥 상자(stLayoutWrapper)로 한 번 더 감싸서, 안쪽에 sticky를 주면
@@ -626,6 +658,12 @@ ss.setdefault("analysis_count", 0)
 ss.setdefault("storage_loaded", False)
 ss.setdefault("pending_url", "")
 ss.setdefault("show_home", False)     # 로고를 눌러 첫 화면을 보는 중
+ss.setdefault("uid", None)            # 이 브라우저의 식별 번호 (SQLite에서 방문자 구분)
+ss.setdefault("user", None)           # 로그인한 아이디 (없으면 손님)
+ss.setdefault("token", None)          # 로그인 유지 토큰 (브라우저에 보관)
+ss.setdefault("token_out", None)      # 브라우저에 보낼 토큰: 문자열=저장, ""=지우기, None=그대로
+ss.setdefault("page", None)           # 따로 여는 화면: "login" / "account"
+ss.setdefault("login_fails", 0)       # 이번 접속에서 로그인 실패 횟수
 ss.setdefault("box", "전체")          # 왼쪽 보관함 필터
 ss.setdefault("view", "카드")         # 보관함 보기 방식 (카드 / 캘린더)
 ss.setdefault("cal_month", None)      # 캘린더에서 보고 있는 달 (연, 월)
@@ -642,6 +680,7 @@ def set_status(text: str, error: bool = False) -> None:
 
 def open_record(record: dict | None, clear_selection: bool = True) -> None:
     ss.current = record
+    ss.page = None
     ss.editing = False
     ss.scroll_top = True  # 화면이 바뀌면 맨 위부터 보이게 (scroll_to_top_once)
     if clear_selection:
@@ -1197,6 +1236,182 @@ def choose_box(box: str) -> None:
     ss.show_home = False
 
 
+# ── 계정: 로그인·로그아웃 ────────────────────────────────
+MAX_LOGIN_FAILS = 5
+
+
+def log_in(username: str) -> None:
+    """로그인: 계정의 목록을 불러오고, 손님일 때 저장해 둔 공고도 계정으로 옮깁니다."""
+    guest = list(ss.saved)
+    ss.user = username
+    ss.token = storage.create_session(username)
+    ss.token_out = ss.token  # 브라우저에 보관해 다음 방문에도 로그인 유지
+    ss.login_fails = 0
+    ss.saved = []
+    merge_imported(storage.load_records(storage.account_owner(username)))
+    moved, _ = merge_imported(guest)
+    ss.db_snapshot = None
+    save_to_database()
+    open_record(None)
+    ss.show_home = False
+    note = f" 이 브라우저에 있던 공고 {len(moved)}개도 계정으로 옮겼어요." if moved else ""
+    set_status(f"{username}님, 반가워요!{note}")
+
+
+def log_out(message: str = "로그아웃했어요.") -> None:
+    storage.end_session(ss.token)
+    ss.user, ss.token = None, None
+    ss.token_out = ""  # 브라우저의 토큰도 지움
+    ss.saved = []
+    merge_imported(storage.load_records(ss.uid) if ss.uid else [])  # 이 브라우저(손님) 목록으로 돌아감
+    ss.db_snapshot = None
+    open_record(None)
+    set_status(message)
+
+
+def open_page(page: str) -> None:
+    if ss.editing:
+        set_status("수정 중에는 이동할 수 없어요. 먼저 저장하거나 취소하세요.", error=True)
+        return
+    open_record(None)
+    ss.show_home = False
+    ss.page = page
+
+
+PILOT_NOTE = ("지금은 시범 운영 중이라 서버 점검(재시작) 때 계정이 초기화될 수 있어요. "
+              "저장한 공고는 이 브라우저에도 백업돼서 다시 가입하면 되살아나요.")
+
+
+def avatar_html(username: str, size: str = "") -> str:
+    return f'<span class="avatar {size}">{esc(username[:1].upper())}</span>'
+
+
+def render_profile() -> None:
+    """사이드바 맨 위: 로그인했으면 아이디와 '내 계정', 아니면 '로그인'."""
+    if ss.user:
+        active = ss.page == "account"
+        with st.container(key="profile_sel" if active else "profile"):
+            st.markdown(
+                f'<div class="profile-row">{avatar_html(ss.user)}<div class="profile-text">'
+                f'<div class="profile-name">{esc(ss.user)}</div><div class="profile-sub">내 계정 보기</div></div></div>',
+                unsafe_allow_html=True,
+            )
+            st.button("내 계정", key="profbtn", on_click=open_page, args=("account",))
+    else:
+        with st.container(key="login_box"):
+            st.button("로그인 / 회원가입", key="login_open", width="stretch", on_click=open_page, args=("login",))
+
+
+def render_login_page() -> None:
+    with st.container(key="auth_wrap"):
+        st.markdown(
+            '<div class="page-title">auto-spec 계정</div>'
+            '<div class="muted small" style="margin:0.3rem 0 1rem">로그인하면 PC와 휴대폰 어디서든 같은 공고 목록을 볼 수 있어요. '
+            '이메일 없이 아이디와 비밀번호만 있으면 돼요.</div>',
+            unsafe_allow_html=True,
+        )
+        login_tab, signup_tab = st.tabs(["로그인", "회원가입"])
+        with login_tab, st.form("login_form", border=False):
+            username = st.text_input("아이디", key="login_id")
+            password = st.text_input("비밀번호", type="password", key="login_pw")
+            submitted = st.form_submit_button("로그인", type="primary", width="stretch")
+        if submitted:
+            if ss.login_fails >= MAX_LOGIN_FAILS:
+                st.error("로그인을 너무 많이 실패했어요. 페이지를 새로 열고 다시 시도해 주세요.")
+            elif storage.verify_login(username, password):
+                log_in(username.strip().lower())
+                st.rerun()
+            else:
+                ss.login_fails += 1
+                st.error("아이디 또는 비밀번호가 맞지 않아요.")
+
+        with signup_tab, st.form("signup_form", border=False):
+            new_id = st.text_input("아이디", placeholder="영문 소문자·숫자·밑줄 4~20자", key="signup_id")
+            new_pw = st.text_input("비밀번호", type="password", placeholder="8자 이상", key="signup_pw")
+            new_pw2 = st.text_input("비밀번호 확인", type="password", key="signup_pw2")
+            created = st.form_submit_button("가입하기", type="primary", width="stretch")
+        if created:
+            if new_pw != new_pw2:
+                st.error("비밀번호 확인이 맞지 않아요.")
+            else:
+                try:
+                    storage.create_account(new_id, new_pw)
+                except storage.AccountError as error:
+                    st.error(str(error))
+                else:
+                    log_in(new_id.strip().lower())
+                    st.rerun()
+        st.markdown(f'<div class="pilot-note">{esc(PILOT_NOTE)}</div>', unsafe_allow_html=True)
+
+
+@st.dialog("계정 삭제")
+def confirm_delete_account() -> None:
+    st.write("계정과 계정에 저장한 공고가 모두 지워지고 되돌릴 수 없어요. 계속하려면 아이디를 입력하세요.")
+    typed = st.text_input("아이디 확인", placeholder=ss.user, label_visibility="collapsed")
+    left, right = st.columns(2)
+    if left.button("삭제", type="primary", width="stretch", disabled=typed.strip().lower() != ss.user):
+        storage.delete_account(ss.user)
+        log_out("계정을 삭제했어요.")
+        st.rerun()
+    if right.button("취소", width="stretch"):
+        st.rerun()
+
+
+def render_account_page() -> None:
+    info = storage.account_info(ss.user) or {}
+    try:  # 데이터베이스에는 세계 표준시(UTC)로 저장 → 화면에는 한국 날짜로
+        joined = datetime.fromisoformat(info["created_at"]).astimezone(KST).strftime("%Y.%m.%d")
+    except (KeyError, TypeError, ValueError):
+        joined = ""
+    counts = {box: sum(1 for r in ss.saved if in_box(r, box)) for box in BOXES}
+    with st.container(key="account_wrap"):
+        st.markdown(
+            f'<div class="account-head">{avatar_html(ss.user, "lg")}<div>'
+            f'<div class="page-title">{esc(ss.user)}</div>'
+            f'<div class="muted small">가입일 {esc(joined or "-")} · 로그인 유지 30일</div></div></div>',
+            unsafe_allow_html=True,
+        )
+        stats = [("저장한 공고", counts["전체"]), ("마감 임박", counts["마감 임박"]),
+                 ("지원 예정", counts["지원 예정"]), ("지원 완료", counts["지원 완료"])]
+        st.markdown('<div class="account-stats">' + "".join(
+            f'<div class="cell"><div class="label">{label}</div><div class="num">{n}</div></div>' for label, n in stats
+        ) + "</div>", unsafe_allow_html=True)
+
+        st.markdown('<div class="section-title" style="margin-top:1.4rem">비밀번호 변경</div>', unsafe_allow_html=True)
+        with st.form("pw_form", border=False, clear_on_submit=True):
+            old = st.text_input("현재 비밀번호", type="password")
+            new = st.text_input("새 비밀번호", type="password", placeholder="8자 이상")
+            new2 = st.text_input("새 비밀번호 확인", type="password")
+            changed = st.form_submit_button("비밀번호 바꾸기")
+        if changed:
+            if new != new2:
+                st.error("새 비밀번호 확인이 맞지 않아요.")
+            else:
+                try:
+                    storage.change_password(ss.user, old, new)
+                except storage.AccountError as error:
+                    st.error(str(error))
+                else:
+                    ss.token = storage.create_session(ss.user)  # 다른 기기는 로그아웃, 이 기기는 유지
+                    ss.token_out = ss.token
+                    set_status("비밀번호를 바꿨어요. 다른 기기에서는 다시 로그인해야 해요.")
+                    st.rerun()
+
+        st.markdown('<div class="section-title" style="margin-top:1.4rem">내 데이터</div>', unsafe_allow_html=True)
+        st.download_button("공고 목록 파일로 받기 (JSON)", data=json.dumps(ss.saved, ensure_ascii=False, indent=2),
+                           file_name="saved_contests.json", mime="application/json", disabled=not ss.saved)
+
+        st.markdown('<div class="section-title" style="margin-top:1.4rem">계정</div>', unsafe_allow_html=True)
+        out_col, del_col, _ = st.columns([1, 1, 3])
+        if out_col.button("로그아웃", width="stretch"):
+            log_out()
+            st.rerun()
+        with del_col, st.container(key="danger"):
+            if st.button("계정 삭제", width="stretch"):
+                confirm_delete_account()
+        st.markdown(f'<div class="pilot-note">{esc(PILOT_NOTE)}</div>', unsafe_allow_html=True)
+
+
 def go_home() -> None:
     """로고를 누르면 첫 화면(사용법 3단계 + 예시)으로. 저장한 공고가 있어도 볼 수 있게."""
     if ss.editing:
@@ -1243,11 +1458,12 @@ def site_list_html(sites: list[tuple], last: bool = False) -> str:
 def render_sidebar() -> None:
     with st.sidebar:
         render_logo("side")
+        render_profile()
 
         st.markdown('<div class="nav-title">내 보관함</div>', unsafe_allow_html=True)
         for box in BOXES:
             count = sum(1 for r in ss.saved if in_box(r, box))
-            active = ss.box == box and ss.current is None and not ss.show_home
+            active = ss.box == box and ss.current is None and not ss.show_home and not ss.page
             with st.container(key=("navsel_" if active else "nav_") + str(BOXES.index(box))):
                 st.button(f"{box} {count}", key=f"box_{box}", width="stretch",
                           on_click=choose_box, args=(box,))
@@ -1657,9 +1873,11 @@ def render_statusbar() -> None:
     )
 
 
-# ── 브라우저 저장소 (저장 목록 유지) ─────────────────────
-# 저장한 공고를 방문자 브라우저(localStorage)에 보관해 새로고침·재배포 뒤에도 남게 합니다.
-# 서버에는 저장하지 않으므로 다른 기기·다른 브라우저와는 공유되지 않습니다(그때는 내보내기/불러오기).
+# ── 저장: SQLite(주 저장소) + 브라우저 백업 ──────────────
+# 저장한 공고는 SQLite 데이터베이스(storage.py, data/auto_spec.db)에 방문자별로 저장합니다.
+# 방문자는 브라우저마다 만든 무작위 식별 번호(uid)로 구분합니다.
+# Streamlit Cloud는 서버가 다시 시작되면 파일이 지워지므로, 같은 목록을 브라우저(localStorage)에도
+# 백업해 두고 데이터베이스가 비어 있으면 백업에서 되살립니다.
 _local_storage = components.declare_component(
     "local_storage", path=str(Path(__file__).parent / "components" / "local_storage")
 )
@@ -1669,22 +1887,70 @@ _clipboard = components.declare_component(
 )
 
 
+def owner_id() -> str | None:
+    """지금 목록의 주인: 로그인했으면 계정('acct-아이디'), 아니면 이 브라우저 번호."""
+    return storage.account_owner(ss.user) if ss.get("user") else ss.get("uid")
+
+
+def save_to_database() -> None:
+    """저장 목록이 바뀌었으면 SQLite에 반영합니다(같으면 아무것도 안 함)."""
+    owner = owner_id()
+    if not owner:
+        return
+    snapshot = owner + json.dumps(ss.saved, ensure_ascii=False, sort_keys=True)
+    if snapshot == ss.get("db_snapshot"):
+        return
+    try:
+        storage.replace_records(owner, ss.saved)
+        ss.db_snapshot = snapshot
+    except Exception as error:  # noqa: BLE001 — 저장 실패해도 브라우저 백업은 남음
+        set_status(f"데이터베이스 저장에 실패했어요 ({type(error).__name__}). 이 브라우저에는 백업돼 있어요.", error=True)
+
+
 def sync_browser_storage() -> None:
-    # 저장된 값을 먼저 읽기 전에는 저장하지 않습니다(빈 목록으로 덮어쓰기 방지).
+    # 처음 한 번 브라우저에서 uid와 백업을 받기 전에는 아무것도 쓰지 않습니다(빈 목록으로 덮어쓰기 방지).
+    if ss.storage_loaded:
+        save_to_database()
     payload = json.dumps(ss.saved, ensure_ascii=False) if ss.storage_loaded else None
     with st.container(key="storage_box"):
-        result = _local_storage(save=payload, key="local_storage", default=None)
+        result = _local_storage(save=payload, token=ss.token_out, key="local_storage", default=None)
+    ss.token_out = None  # 한 번 보냈으면 그대로 둠
     if ss.storage_loaded or not isinstance(result, dict):
         return
     ss.storage_loaded = True
+    uid = result.get("uid")
+    ss.uid = uid if storage.valid_user_id(uid) else None
+    # 로그인 유지: 브라우저에 남은 토큰이 아직 유효하면 그 계정으로
+    token = result.get("token")
+    if token:
+        username = storage.user_from_session(token)
+        if username:
+            ss.user, ss.token = username, token
+        else:
+            ss.token_out = ""  # 만료됐거나 서버가 초기화돼 없어진 토큰은 지움
+            set_status("로그인이 만료됐어요. 다시 로그인해 주세요.")
+
+    # 1) SQLite에 저장된 목록을 먼저 불러오고
+    restored_from = ""
     try:
-        data = json.loads(result.get("data") or "[]")
+        db_records = storage.load_records(owner_id()) if owner_id() else []
+    except Exception:  # noqa: BLE001
+        db_records = []
+    if db_records:
+        merge_imported(db_records)
+        restored_from = "데이터베이스"
+    # 2) 브라우저 백업에만 있는 공고를 더함 (서버가 다시 시작돼 데이터베이스가 비었을 때 되살리기)
+    try:
+        backup = json.loads(result.get("data") or "[]")
     except ValueError:
-        data = []
-    if isinstance(data, list) and data:
-        new, _ = merge_imported(data)
-        if new and not ss.status[0]:
-            set_status(f"이 브라우저에 저장해 둔 공고 {len(new)}개를 불러왔어요.")
+        backup = []
+    if isinstance(backup, list) and backup:
+        new, _ = merge_imported(backup)
+        if new and not db_records:
+            restored_from = "브라우저 백업"
+    if ss.saved and not ss.status[0]:
+        set_status(f"저장해 둔 공고 {len(ss.saved)}개를 불러왔어요 ({restored_from}).")
+    save_to_database()  # 백업에서 되살린 내용을 데이터베이스에도 반영
     st.rerun()
 
 
@@ -1705,7 +1971,11 @@ render_sidebar()
 render_logo("main")
 render_toolbar()
 scroll_to_top_once()
-if ss.current is not None:
+if ss.page == "login" and not ss.user:
+    render_login_page()
+elif ss.page == "account" and ss.user:
+    render_account_page()
+elif ss.current is not None:
     render_detail()
 else:
     render_archive()

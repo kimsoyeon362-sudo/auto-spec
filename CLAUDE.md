@@ -17,7 +17,8 @@
 | `fetcher.py` | URL 접속·HTML 가져오기 (자바스크립트로 그리는 사이트는 `fetch_rendered_text`로 외부 읽기 서비스 사용) (브라우저 헤더, 403 재시도, EUC-KR/cp949). **내부 주소 차단**(`_ensure_public_host`, 리다이렉트도 매번 확인). 중간 인증서 빠진 사이트 보완(`_context_with_missing_intermediate`, 검사는 그대로). 포스터 이미지 받기 `fetch_image` |
 | `parser.py` | HTML에서 제목·본문 추출. `ParseError` / 이미지로만 된 공고는 `ImageOnlyError`(`.images`) / 자바스크립트로 본문을 나중에 불러오는 사이트(씽굿·티핑)는 안내 문구로 `ParseError` |
 | `extractor.py` | OpenAI `responses.parse` + Pydantic `ContestInfo`로 18개 항목 추출(분야 `category`, 3줄 요약 `summary` 포함). `extract_info_from_images`(포스터), `_fix_contradictions`(AI 답 모순 정리), `NOT_STATED="공고에 미기재"` |
-| `components/local_storage/` | 저장 목록을 방문자 브라우저(localStorage)에 자동 보관하는 작은 컴포넌트 |
+| `storage.py` | **SQLite 저장** (`data/auto_spec.db`, 방문자별 `user_id`로 구분). 테이블 `records` |
+| `components/local_storage/` | 브라우저 식별 번호(uid)를 만들고, 저장 목록 백업을 localStorage에 보관 |
 | `components/clipboard/` | 휴대폰용 '복사한 주소로 바로 분석' 버튼 |
 | `examples/it_contests.json` | 예시 공고 6개 (여러 사이트의 실제 IT 공모전을 이 앱으로 분석해 둔 것). 첫 화면·'기기 이동·백업'에서 넣고 '예시 지우기'로 삭제 |
 | `tests/` | pytest 테스트 (인터넷·API 키 없이 동작). `python -m pytest` |
@@ -60,9 +61,30 @@ python ui.py                    # 데스크톱 버전 (requirements-desktop.txt 
 - **가운데**: 공고를 열지 않았으면 `render_archive`(카드 그리드 `render_grid`/`render_card` 또는 캘린더 `render_calendar`),
   열었으면 `render_detail`(읽기 폭 860px `detail_wrap`: 돌아가기 → 제목·분야 태그 → 요약 카드 4개 → 3줄 요약 → 버튼 → 진행 상태 스위치 → AI 안내 → 항목별 정리).
 - 보관함에 아무것도 없으면 `render_welcome`(사용법 3단계 + 샘플).
-- 기타: `render_statusbar`(아래 상태줄), `sync_browser_storage`(브라우저 저장), `scroll_to_top_once`(화면 바뀔 때 맨 위로).
+- 기타: `render_statusbar`(아래 상태줄), `sync_browser_storage`(SQLite 저장 + 브라우저 백업, 아래 '저장 구조'), `scroll_to_top_once`(화면 바뀔 때 맨 위로).
 - 저장 기록 형식: `{id, url, title, saved_at, status(관심/지원 예정/지원 완료), info{...}}`. 불러올 때는 `normalize_record`로 형식 검사.
 - 다른 기기로 옮기기: `create_transfer_code`/`read_transfer_code` — 서버 메모리에 10분만 보관하는 6자리 코드(로그인 없음).
+
+## 저장 구조 (SQLite + 브라우저 백업)
+
+- 주 저장소는 **SQLite** (`storage.py`, 기본 `data/auto_spec.db`, 환경 변수 `AUTO_SPEC_DB`로 변경). `data/`는 `.gitignore`.
+- 웹은 여러 방문자가 파일 하나를 같이 쓰므로, 브라우저마다 무작위 uid(localStorage `auto-spec:uid`)를 만들어 방문자별로 저장.
+- 저장 흐름: 목록이 바뀔 때마다 `save_to_database()`가 그 방문자의 목록을 한 번의 거래로 통째로 교체(`replace_records`).
+- **Streamlit Cloud는 서버가 다시 시작·재배포되면 파일이 지워짐** → 같은 목록을 브라우저(localStorage `auto-spec:saved`)에도
+  백업하고, 접속 시 SQLite → 브라우저 백업 순으로 불러와 합친 뒤 SQLite에 다시 저장(되살리기).
+- 영구 보관이 꼭 필요하면 Supabase(PostgreSQL) 같은 외부 DB로 `storage.py`만 바꾸면 됨.
+
+## 계정 (로그인은 선택)
+
+- `storage.py`의 `accounts`(아이디, scrypt 해시+소금), `sessions`(로그인 유지 토큰의 SHA-256, 30일) 테이블.
+  아이디는 영문 소문자·숫자·밑줄 4~20자, 비밀번호 8자 이상. 이메일 등 개인정보는 받지 않음.
+- 로그인하면 목록 주인이 브라우저 번호 대신 `acct-아이디` → 여러 기기에서 같은 목록. 손님 때 목록은 로그인 시 계정으로 합쳐짐.
+- 브라우저에는 토큰 원본만(localStorage `auto-spec:token`), 서버에는 해시만. 비밀번호 바꾸면 다른 기기 로그인은 모두 끊김.
+- 화면: 사이드바 위 `render_profile`(로그인 / 내 계정), `render_login_page`(로그인·회원가입 탭),
+  `render_account_page`(통계, 비밀번호 변경, 파일 받기, 로그아웃, 계정 삭제). `ss.page`가 "login"/"account".
+- 이번 접속에서 로그인 5번 틀리면 더 시도 못 함(`MAX_LOGIN_FAILS`).
+- **주의: Streamlit Cloud는 재시작하면 SQLite가 지워져 계정도 초기화됨** → 가입·계정 화면에 "시범 운영" 안내를 띄움.
+  계정을 오래 유지하려면 외부 DB 연결이 필요(남은 일).
 
 ## 디자인 규칙
 
@@ -113,7 +135,7 @@ python ui.py                    # 데스크톱 버전 (requirements-desktop.txt 
 
 - [ ] Streamlit Cloud Secrets의 `OPENAI_API_KEY`를 새 키로 바꾸기(2026-12-06 로컬 키 교체함), `APP_PASSWORD` 여부 결정
 - [ ] 휴대폰 실제 기기에서 붙여넣기 버튼 확인 (에뮬레이션으로만 확인함. 첫 사용 때 '붙여넣기 허용'을 물을 수 있음)
-- [ ] 여러 기기 계속 동기화가 필요하면 로그인 + 외부 저장소(Supabase 등) — 지금은 10분 코드·파일로 옮김
+- [ ] 계정·목록을 서버 재시작 뒤에도 유지하려면 외부 DB(Supabase 등) 연결 — 지금은 SQLite라 Cloud 재시작 시 초기화(목록은 브라우저 백업으로 복구)
 - [ ] 공모전 사이트 목록을 앱 안으로 가져오기(사이트별 이용약관·robots.txt 확인 후) — 아이디어 단계
 - [ ] 채용·대외활동 공고까지 확장 (현재 스키마 `ContestInfo`는 공모전 전용)
 - [ ] 다크 모드 (지금은 라이트만)
