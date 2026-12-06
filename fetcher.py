@@ -1,13 +1,21 @@
 """공고 URL에 접속해 페이지 HTML을 가져옵니다."""
 
+import ipaddress
 import re
-from urllib.parse import urlparse
+import socket
+import ssl
+from urllib.parse import urljoin, urlparse
 
 import requests
+import requests.adapters
+
+# truststore가 ssl.SSLContext를 바꿔 끼우기 전의 원래 것 (중간 인증서 보완 때 직접 검사 설정을 만들 때 사용)
+_PLAIN_SSL_CONTEXT = ssl.SSLContext
 
 # 중간 인증서를 빠뜨린 사이트(국내 사이트에 흔함)는 브라우저에서는 열리지만 requests에서는
 # SSL 오류가 납니다. truststore를 쓰면 Windows·macOS 인증서 저장소로 검사해서
 # 브라우저와 같은 결과가 나옵니다. (pip install truststore, Python 3.10 이상)
+# 리눅스(Streamlit Cloud)에서는 아래 _context_with_missing_intermediate가 같은 일을 합니다.
 try:
     import truststore
     truststore.inject_into_ssl()
@@ -59,16 +67,150 @@ def _decode(response: requests.Response) -> str:
         return content.decode("utf-8", errors="replace")
 
 
-def _get(url: str) -> requests.Response:
+MAX_REDIRECTS = 5
+
+
+def _ensure_public_host(url: str) -> None:
+    """서버 내부 주소(localhost, 사설 IP, 클라우드 메타데이터 등)에는 접속하지 않습니다.
+
+    공개 웹앱이라 누구나 URL을 넣을 수 있으므로, 서버 안쪽 서비스를 대신 열어 주는 통로가
+    되지 않도록 공개 인터넷 주소만 허용합니다. 리다이렉트로 넘어가는 주소도 매번 확인합니다.
+    """
+    parsed = urlparse(url)
+    host = parsed.hostname
+    if parsed.scheme not in ("http", "https") or not host:
+        raise ValueError("http:// 또는 https://로 시작하는 올바른 URL을 입력해 주세요.")
+
+    try:
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        addresses = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
+    except ValueError as error:  # 포트 번호가 잘못된 경우
+        raise ValueError("URL의 포트 번호가 올바르지 않아요.") from error
+    except (socket.gaierror, UnicodeError) as error:
+        raise RuntimeError("사이트 주소를 찾지 못했어요. URL을 확인해 주세요.") from error
+
+    for address in addresses:
+        ip = ipaddress.ip_address(address[4][0].split("%")[0])
+        mapped = getattr(ip, "ipv4_mapped", None)  # ::ffff:127.0.0.1 같은 형태
+        if not ip.is_global or (mapped is not None and not mapped.is_global):
+            raise ValueError("내부 네트워크 주소는 분석할 수 없어요. 공개된 공고 페이지 주소를 입력해 주세요.")
+
+
+def _request(session: requests.Session, url: str, **kwargs) -> requests.Response:
+    """리다이렉트를 직접 따라가며 각 주소가 공개 주소인지 확인합니다."""
+    for _ in range(MAX_REDIRECTS + 1):
+        _ensure_public_host(url)
+        response = session.get(url, timeout=15, allow_redirects=False, **kwargs)
+        if not response.is_redirect:
+            return response
+        url = urljoin(url, response.headers.get("Location", ""))
+        response.close()
+    raise RuntimeError("페이지가 다른 주소로 너무 여러 번 넘어가요. 공고 상세 페이지 주소를 확인해 주세요.")
+
+
+# ── 중간 인증서를 빠뜨린 사이트 보완 (보안 검사는 그대로) ─────────
+# 서버가 중간 인증서를 안 보내면 리눅스(Streamlit Cloud)에서는 SSL 오류가 납니다. 브라우저처럼
+# 사이트 인증서에 적힌 '발급자 인증서 주소(AIA)'에서 중간 인증서를 받아 와 다시 검사합니다.
+# 검사를 끄는 게 아니라 빠진 조각을 채우는 것이라, 가짜 인증서는 여전히 걸러집니다.
+_INTERMEDIATE_CONTEXTS: dict[str, ssl.SSLContext] = {}
+MAX_CERT_BYTES = 64 * 1024
+
+
+class _ContextAdapter(requests.adapters.HTTPAdapter):
+    def __init__(self, context: ssl.SSLContext):
+        self._context = context
+        super().__init__()
+
+    def init_poolmanager(self, *args, **kwargs):
+        kwargs["ssl_context"] = self._context
+        return super().init_poolmanager(*args, **kwargs)
+
+
+def _ca_issuer_url(cert) -> str:
+    from cryptography import x509
+    from cryptography.x509.oid import AuthorityInformationAccessOID
+    try:
+        aia = cert.extensions.get_extension_for_class(x509.AuthorityInformationAccess).value
+    except x509.ExtensionNotFound:
+        return ""
+    for item in aia:
+        location = getattr(item.access_location, "value", "")
+        if item.access_method == AuthorityInformationAccessOID.CA_ISSUERS and str(location).startswith("http"):
+            return str(location)
+    return ""
+
+
+def _context_with_missing_intermediate(url: str) -> ssl.SSLContext | None:
+    """빠진 중간 인증서를 받아 넣은 검사용 SSL 설정을 만듭니다. 못 만들면 None."""
+    parsed = urlparse(url)
+    host, port = parsed.hostname, parsed.port or 443
+    if parsed.scheme != "https" or not host:
+        return None
+    if host in _INTERMEDIATE_CONTEXTS:
+        return _INTERMEDIATE_CONTEXTS[host]
+    try:
+        import certifi
+        from cryptography import x509
+        from cryptography.hazmat.primitives.serialization import Encoding
+    except ImportError:
+        return None
+
+    try:
+        _ensure_public_host(url)
+        # 1) 사이트 인증서만 받아 오기 (여기서는 검사하지 않음 — 아래 3)에서 제대로 검사)
+        peek = _PLAIN_SSL_CONTEXT(ssl.PROTOCOL_TLS_CLIENT)
+        peek.check_hostname = False
+        peek.verify_mode = ssl.CERT_NONE
+        with socket.create_connection((host, port), timeout=10) as raw, \
+                peek.wrap_socket(raw, server_hostname=host) as tls:
+            cert = x509.load_der_x509_certificate(tls.getpeercert(binary_form=True))
+
+        # 2) 인증서에 적힌 주소에서 중간 인증서 받기 (최대 2단계)
+        pems = []
+        for _ in range(2):
+            issuer_url = _ca_issuer_url(cert)
+            if not issuer_url:
+                break
+            _ensure_public_host(issuer_url)
+            response = requests.get(issuer_url, timeout=10, headers=HEADERS, allow_redirects=False)
+            data = response.content
+            if response.status_code != 200 or not data or len(data) > MAX_CERT_BYTES:
+                break
+            if data.lstrip().startswith(b"-----BEGIN"):
+                cert = x509.load_pem_x509_certificate(data)
+            else:
+                cert = x509.load_der_x509_certificate(data)
+            pems.append(cert.public_bytes(Encoding.PEM).decode("ascii"))
+            if cert.issuer == cert.subject:
+                break
+        if not pems:
+            return None
+
+        # 3) 공인 루트 인증서 목록(certifi) + 받은 중간 인증서로 '정상 검사'하는 설정
+        context = _PLAIN_SSL_CONTEXT(ssl.PROTOCOL_TLS_CLIENT)
+        context.check_hostname = True
+        context.verify_mode = ssl.CERT_REQUIRED
+        context.load_verify_locations(cafile=certifi.where())
+        context.load_verify_locations(cadata="\n".join(pems))
+    except (OSError, ValueError, RuntimeError, requests.exceptions.RequestException):
+        return None
+
+    _INTERMEDIATE_CONTEXTS[host] = context
+    return context
+
+
+def _get(url: str, context: ssl.SSLContext | None = None) -> requests.Response:
     """브라우저처럼 요청합니다. 403이면 첫 화면을 먼저 열어 쿠키를 받은 뒤 한 번 더 시도합니다."""
     parsed = urlparse(url)
     home = f"{parsed.scheme}://{parsed.netloc}/"
     with requests.Session() as session:
         session.headers.update(HEADERS)
-        response = session.get(url, headers={"Referer": home}, timeout=15)
+        if context is not None:
+            session.mount("https://", _ContextAdapter(context))
+        response = _request(session, url, headers={"Referer": home})
         if response.status_code == 403:
-            session.get(home, timeout=15)
-            response = session.get(url, headers={"Referer": home}, timeout=15)
+            _request(session, home)
+            response = _request(session, url, headers={"Referer": home})
         return response
 
 
@@ -81,7 +223,14 @@ def fetch_html(url: str) -> str:
         raise ValueError("http:// 또는 https://로 시작하는 올바른 URL을 입력해 주세요.")
 
     try:
-        response = _get(url)
+        try:
+            response = _get(url)
+        except requests.exceptions.SSLError:
+            # 중간 인증서가 빠진 사이트면 채워서 한 번 더 (못 채우면 원래 SSL 오류 안내)
+            context = _context_with_missing_intermediate(url)
+            if context is None:
+                raise
+            response = _get(url, context)
         response.raise_for_status()
 
     except requests.exceptions.Timeout as error:
@@ -98,10 +247,9 @@ def fetch_html(url: str) -> str:
         raise RuntimeError(f"페이지 요청에 실패했어요 (상태 코드 {status_code}). {hint}".strip()) from error
 
     except requests.exceptions.SSLError as error:
-        if truststore is None:
-            hint = "터미널에서 'pip install truststore'를 실행한 뒤 다시 시도해 주세요."
-        else:
-            hint = "사이트 인증서 자체에 문제가 있어 안전하게 접속할 수 없어요."
+        # 이 문구는 웹 사이트 방문자에게도 보이므로 방문자가 할 수 없는 설치 안내는 넣지 않습니다.
+        # (truststore가 없으면 requirements.txt로 설치되지 않은 것: 개발자가 pip install -r requirements.txt)
+        hint = "사이트의 인증서 설정에 문제가 있어 안전하게 접속할 수 없어요. 다른 공고 사이트의 주소로 시도해 주세요."
         raise RuntimeError(f"사이트의 보안 인증서를 확인하지 못했어요. {hint}") from error
 
     except requests.exceptions.RequestException as error:
@@ -116,3 +264,42 @@ def fetch_html(url: str) -> str:
         raise RuntimeError("페이지가 너무 커서 분석할 수 없어요.")
 
     return _decode(response)
+
+
+# ── 포스터 이미지 (글 없이 이미지로만 올라온 공고용) ─────────────
+IMAGE_TYPES = {"image/png", "image/jpeg", "image/webp", "image/gif"}  # OpenAI가 읽을 수 있는 형식
+MAX_IMAGE_BYTES = 8 * 1024 * 1024
+MIN_IMAGE_BYTES = 15 * 1024  # 아이콘·로고·여백 이미지는 건너뜀
+
+
+def fetch_image(url: str, referer: str = "") -> tuple[str, bytes] | None:
+    """이미지를 내려받아 (MIME 형식, 바이트)를 반환합니다. 쓸 수 없는 이미지면 None.
+
+    공고 페이지가 가리키는 주소라 내부 주소 차단(_request)을 똑같이 거치고,
+    크기 제한을 넘으면 받는 도중에 멈춥니다.
+    """
+    try:
+        with requests.Session() as session:
+            session.headers.update(HEADERS)
+            headers = {"Accept": "image/avif,image/webp,image/png,image/*;q=0.8"}
+            if referer:
+                headers["Referer"] = referer  # 다른 사이트에서 이미지 가져가기를 막는 곳이 많음
+            response = _request(session, url, headers=headers, stream=True)
+            with response:
+                if response.status_code != 200:
+                    return None
+                mime = response.headers.get("Content-Type", "").split(";")[0].strip().lower()
+                if mime == "image/jpg":
+                    mime = "image/jpeg"
+                if mime not in IMAGE_TYPES:
+                    return None
+                data = bytearray()
+                for chunk in response.iter_content(64 * 1024):
+                    data.extend(chunk)
+                    if len(data) > MAX_IMAGE_BYTES:
+                        return None
+    except (ValueError, RuntimeError, requests.exceptions.RequestException):
+        return None
+    if len(data) < MIN_IMAGE_BYTES:
+        return None
+    return mime, bytes(data)

@@ -75,7 +75,7 @@ SAMPLE = {
     "id": None, "url": "", "title": "", "saved_at": None, "sample": True,
     "info": {
         "competition_name": "2026 AI 콘텐츠 공모전",
-        "hosting_organization": "주최: 중앙대학교 / 주관: AI융합연구소",
+        "hosting_organization": "주최: 한빛문화재단(예시) / 주관: 한빛AI연구소(예시)",
         "deadline": "2026-12-31",
         "participant_eligibility": "대학생 및 일반인",
         "participation_type": "개인 또는 팀",
@@ -86,9 +86,9 @@ SAMPLE = {
         "prize_details": "대상 1팀: 100만원\n최우수상 2팀: 각 50만원\n우수상 3팀: 각 20만원",
         "submission_method": "공식 홈페이지 온라인 접수",
         "required_documents": "참가신청서, 작품 파일(PDF 또는 MP4), 재학증명서",
-        "official_homepage": "https://example.org/contest",
-        "related_links": "온라인 접수하기: https://example.org/contest/apply\n공모요강.hwp: https://example.org/files/guide.hwp",
-        "contact_information": "contest@example.org / 02-000-0000",
+        "official_homepage": "(예시) 실제 공고에서는 여기에 공식 홈페이지 링크가 나와요",
+        "related_links": "(예시) 온라인 접수 페이지\n(예시) 공모요강.hwp 첨부파일",
+        "contact_information": "(예시) 담당자 이메일 / 전화번호",
         "other_conditions": "수상작의 저작권은 응모자에게 있으며, 주최 측은 홍보 목적으로 사용할 수 있습니다.",
     },
 }

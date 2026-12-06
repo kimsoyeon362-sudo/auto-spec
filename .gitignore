@@ -7,3 +7,7 @@ __pycache__/
 .streamlit/secrets.toml
 saved_contests.json
 *_debug.html
+
+# 테스트 중 잠깐 생기는 파일
+_test_app_copy.py
+.pytest_cache/

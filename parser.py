@@ -13,6 +13,19 @@ class ParseError(Exception):
     """HTML 파싱 중 오류가 발생했을 때 사용합니다."""
 
 
+class ImageOnlyError(ParseError):
+    """공고가 글 대신 포스터 이미지로만 되어 있을 때 사용합니다.
+
+    데스크톱·터미널 버전은 ParseError로 받아 안내 문구만 보여 주고,
+    웹 버전은 images(본문 이미지 주소)를 받아 이미지 분석으로 넘어갑니다.
+    """
+
+    def __init__(self, message: str, title: str, images: list[str]):
+        super().__init__(message)
+        self.title = title
+        self.images = images
+
+
 INVISIBLE = re.compile("[\u200b\u200c\u200d\u2060\ufeff]")
 BLOCK_TAGS = {
     "address", "article", "blockquote", "dd", "div", "dl", "dt", "figure",
@@ -58,6 +71,8 @@ FILE_LINK = re.compile(
 )
 # 이미지 공고 판별용
 MIN_TEXT_LENGTH = 60
+# 본문이 사이트 소개 문구(meta)뿐일 때 '읽을 수 없는 사이트'로 보는 최대 길이
+SCRIPT_RENDERED_MAX = 400
 LAYOUT_TAGS = {"html", "body", "main", "article"}
 EMBEDDED_FIELD_PATTERN = re.compile(
     r"""["']?(?:description|articleBody|body|detail|content|summary|text)["']?
@@ -480,6 +495,19 @@ def parse_html(html: str, page_url: str = "") -> tuple[str, str]:
             if _score(candidate) > _score(body):
                 body = candidate
 
+        # 본문을 자바스크립트로 나중에 불러오는 사이트(예: 씽굿)는 HTML에 사이트 소개 문구(meta)만 있어서
+        # 그걸 공고로 착각하게 됩니다. AI 비용을 쓰기 전에 알려 줍니다.
+        meta_texts = {
+            _fragment_to_text(meta.get("content"))
+            for meta in soup.find_all("meta")
+            if isinstance(meta.get("content"), str)
+        }
+        if body in meta_texts and len(body) < SCRIPT_RENDERED_MAX:
+            raise ParseError(
+                "이 사이트는 공고 내용을 화면을 연 뒤에 따로 불러와서 주소만으로는 읽을 수 없어요. "
+                "공고 글을 전체 복사해 입력칸에 붙여 넣거나, 같은 공고를 다른 공모전 사이트 주소로 시도해 주세요."
+            )
+
         if title:
             lines = body.splitlines()
             if lines and lines[0].strip() == title:
@@ -490,10 +518,13 @@ def parse_html(html: str, page_url: str = "") -> tuple[str, str]:
         if len(body) < MIN_TEXT_LENGTH:
             if content_element is None:
                 content_element = document.select_one(DETAIL_SELECTOR_CSS) or document.body
-            if _content_images(content_element, page_url):
-                raise ParseError(
+            images = _content_images(content_element, page_url)
+            if images:
+                raise ImageOnlyError(
                     "공고 내용이 글이 아닌 이미지(포스터)로 되어 있어 읽을 수 없어요. "
-                    "공고문 첨부파일이나 다른 공고 페이지 주소로 시도해 주세요."
+                    "공고문 첨부파일이나 다른 공고 페이지 주소로 시도해 주세요.",
+                    title=title,
+                    images=images[:10],
                 )
 
         links = _collect_relevant_links(

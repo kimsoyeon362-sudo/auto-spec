@@ -1,7 +1,9 @@
 # Python 3.10 이상 필요 (str | None 문법 사용, 3.9 이하에서는 내장 parser 모듈과 이름이 겹침)
-streamlit>=1.50         # 웹 화면 (app.py)
+streamlit~=1.68.0       # 웹 화면 (app.py). 1.68.x로 고정 — 새 버전은 화면이 깨질 수 있어 확인 후 올릴 것
 requests>=2.31          # 공고 URL에 접속해서 페이지 가져오기
 beautifulsoup4>=4.12    # 가져온 HTML에서 제목과 본문 찾기
 openai>=1.66            # 공고 내용 AI 분석 (responses.parse가 있는 버전)
 pydantic>=2.0           # extractor.py에서 결과 형식 정의에 직접 사용
 python-dotenv>=1.0      # 로컬에서 .env 파일에 저장한 API 키 읽기
+truststore>=0.9         # 중간 인증서를 빠뜨린 사이트도 브라우저처럼 열기 (fetcher.py, Windows·macOS)
+cryptography>=42        # 리눅스(Streamlit Cloud)에서 빠진 중간 인증서 주소 읽기 (fetcher.py)

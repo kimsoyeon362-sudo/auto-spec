@@ -1,10 +1,10 @@
-# 화면 테마 — 노션 스타일(흰 바탕) + 포인트 컬러
+# 화면 테마 — 모노크롬(Zinc 회색) + 딥 차콜 액션 색 (app.py 색 상수와 맞출 것)
 [theme]
 base = "light"
-primaryColor = "#2563EB"
+primaryColor = "#18181B"
 backgroundColor = "#FFFFFF"
-secondaryBackgroundColor = "#F7F7F5"
-textColor = "#37352F"
+secondaryBackgroundColor = "#FAFAFA"
+textColor = "#09090B"
 font = "sans serif"
 
 [client]

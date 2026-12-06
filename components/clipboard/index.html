@@ -1,0 +1,43 @@
+<!doctype html>
+<!--
+  '복사한 주소로 분석' 버튼 (휴대폰용). 누르면 클립보드 글자를 읽어 파이썬으로 보냅니다.
+  보내는 값: {"text": 클립보드 글자, "ts": 누른 시각} 또는 {"error": 이유, "ts": 누른 시각}
+  ts로 같은 클릭을 두 번 처리하지 않게 합니다.
+-->
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Malgun Gothic", sans-serif; }
+  button {
+    width: 100%; height: 38px; border-radius: 8px; cursor: pointer;
+    border: 1px solid #E9E9E7; background: #FFFFFF; color: #37352F;
+    font-size: 14px; font-weight: 500;
+  }
+  button:hover { background: #F7F7F5; }
+</style>
+</head>
+<body>
+<button id="paste" type="button">복사한 주소로 바로 분석</button>
+<script>
+  function send(type, data) {
+    window.parent.postMessage(Object.assign({ isStreamlitMessage: true, type: type }, data), "*");
+  }
+  function reply(value) {
+    send("streamlit:setComponentValue", { value: Object.assign({ ts: Date.now() }, value), dataType: "json" });
+  }
+  document.getElementById("paste").addEventListener("click", async function () {
+    try {
+      if (!navigator.clipboard || !navigator.clipboard.readText) throw new Error("unsupported");
+      const text = await navigator.clipboard.readText();
+      reply({ text: text || "" });
+    } catch (e) {
+      reply({ error: String(e && e.name || e) });
+    }
+  });
+  window.addEventListener("message", function () {});
+  send("streamlit:componentReady", { apiVersion: 1 });
+  send("streamlit:setFrameHeight", { height: 40 });
+</script>
+</body>
+</html>

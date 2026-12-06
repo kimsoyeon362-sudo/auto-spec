@@ -1,0 +1,177 @@
+"""app.py 화면 흐름 (Streamlit AppTest: 브라우저 없이 app.py를 실제로 실행).
+
+브라우저에서만 보이는 것(카드 클릭 CSS, 좁은 화면, 브라우저 저장소)은 여기서 확인할 수 없으니
+Streamlit 버전을 올리거나 CSS를 고친 뒤에는 직접 화면으로도 확인하세요 (CLAUDE.md 참고).
+"""
+from pathlib import Path
+
+import pytest
+from streamlit.testing.v1 import AppTest
+
+from conftest import ROOT
+
+APP = str(ROOT / "app.py")
+
+
+def record(i: str, name: str, **info) -> dict:
+    return {"id": i, "url": f"https://contest.example/{i}", "title": "", "saved_at": None,
+            "info": {"competition_name": name, "deadline": "2027-01-10", **info}}
+
+
+def run(target) -> AppTest:
+    """AppTest나 클릭한 위젯을 실행하고, 화면에 오류가 없는지 확인합니다."""
+    at = target.run()  # 위젯.run()도 AppTest를 돌려줌
+    assert not at.exception, [e.value for e in at.exception]
+    return at
+
+
+def button(at: AppTest, label: str):
+    return next(b for b in at.button if b.label == label)
+
+
+def test_app_starts():
+    at = run(AppTest.from_file(APP, default_timeout=60))
+    assert "분석" in [b.label for b in at.button]
+
+
+def test_sample_has_no_real_links_and_short_prize_summary():
+    at = run(AppTest.from_file(APP, default_timeout=60))
+    run(button(at, "가상 샘플 1개 보기").click())
+    page = " ".join(m.value for m in at.markdown)
+    assert "대상 100만원 외 2개 부문" in page
+    assert "example.org" not in page
+    assert "(예시)" in page
+
+
+def test_clicking_cards_switches_between_notices():
+    at = AppTest.from_file(APP, default_timeout=60)
+    at.session_state["saved"] = [record("a", "공모전 A"), record("b", "공모전 B", deadline="2027-02-01")]
+    run(at)
+    cards = [b for b in at.button if b.label == "열기"]
+    assert len(cards) == 2
+    run(cards[1].click())
+    assert at.session_state["current"]["info"]["competition_name"] == "공모전 B"
+    run(button(at, "← 보관함으로").click())  # 상세를 열면 카드 목록 대신 상세가 보이므로 돌아가기
+    assert at.session_state["current"] is None
+    run([b for b in at.button if b.label == "열기"][0].click())
+    assert at.session_state["current"]["info"]["competition_name"] == "공모전 A"
+
+
+def test_sidebar_menu_filters_by_status_and_status_is_saved():
+    at = AppTest.from_file(APP, default_timeout=60)
+    at.session_state["saved"] = [record("a", "공모전 A", category="디자인"),
+                                 dict(record("b", "공모전 B"), status="지원 예정")]
+    run(at)
+    run(next(b for b in at.button if b.label.startswith("지원 예정")).click())
+    cards = [b for b in at.button if b.label == "열기"]
+    assert len(cards) == 1
+    run(cards[0].click())
+    assert at.session_state["current"]["info"]["competition_name"] == "공모전 B"
+
+    # 상세 화면에서 진행 상태를 '지원 완료'로 바꾸면 저장 목록에도 반영
+    switch = next(w for w in at.get("button_group") if w.key == "status_b")
+    run(switch.set_value("지원 완료"))
+    assert next(r for r in at.session_state["saved"] if r["id"] == "b")["status"] == "지원 완료"
+
+
+def test_examples_load_and_can_be_cleared():
+    at = run(AppTest.from_file(APP, default_timeout=60))
+    load = next(b for b in at.button if b.label.startswith("예시 공고"))
+    run(load.click())
+    saved = at.session_state["saved"]
+    assert len(saved) >= 5 and all(r.get("example") for r in saved)
+    assert len({r["source"] for r in saved}) >= 2  # 여러 사이트에서 가져옴
+    page = " ".join(m.value for m in at.markdown)
+    assert "예시 · " in page
+    run(button(at, "예시 지우기").click())
+    assert at.session_state["saved"] == []
+
+
+def test_example_file_is_valid():
+    import json
+    data = json.loads((ROOT / "examples" / "it_contests.json").read_text(encoding="utf-8"))
+    assert len(data) >= 5
+    for r in data:
+        assert r["url"].startswith("https://") and r["example"] is True
+        assert r["info"]["competition_name"] and r["info"]["deadline"]
+
+
+def test_category_is_mapped_to_fixed_list():
+    from extractor import _normalize_category
+    assert _normalize_category("웹/모바일/IT", "K-water AI 경진대회") == "AI, IT/개발"
+    assert _normalize_category("", "공공데이터 활용 공모전") == "데이터"
+    assert _normalize_category("디자인, 사진/영상") == "디자인, 사진/영상"
+
+
+def test_calendar_view_shows_deadlines():
+    at = AppTest.from_file(APP, default_timeout=60)
+    at.session_state["saved"] = [record("a", "달력 공모전", deadline="2027-01-10")]
+    at.session_state["view"] = "캘린더"
+    at.session_state["cal_month"] = (2027, 1)
+    run(at)
+    page = " ".join(m.value for m in at.markdown)
+    assert "2027년 1월" in page and "달력 공모전" in page and "1월 마감 1개" in page
+
+
+def test_bookmark_link_with_internal_address_is_refused():
+    at = AppTest.from_file(APP, default_timeout=60)
+    at.query_params["url"] = "공유한 글 http://127.0.0.1/notice"  # 글이 섞여도 주소만 꺼냄
+    run(at)
+    message, is_error = at.session_state["status"]
+    assert is_error and "내부 네트워크" in message
+    assert not at.query_params.get("url")  # 새로고침 때 다시 분석하지 않도록 지워짐
+
+
+def test_transfer_code_moves_list_to_another_device():
+    pc = AppTest.from_file(APP, default_timeout=60)
+    pc.session_state["saved"] = [record("1", "공모전 하나"), record("2", "공모전 둘")]
+    run(pc)
+    run(button(pc, "옮기기 코드 만들기").click())
+    code = pc.session_state["transfer_code"]
+
+    phone = run(AppTest.from_file(APP, default_timeout=60))
+    code_box = next(t for t in phone.text_input if t.placeholder.startswith("받은 코드"))
+    code_box.input("WRONG1")
+    run(button(phone, "가져오기").click())
+    assert phone.session_state["status"][1] is True  # 틀린 코드는 오류
+
+    code_box = next(t for t in phone.text_input if t.placeholder.startswith("받은 코드"))
+    code_box.input(code.lower())  # 소문자로 넣어도 됨
+    run(button(phone, "가져오기").click())
+    assert [r["info"]["competition_name"] for r in phone.session_state["saved"]] == ["공모전 하나", "공모전 둘"]
+
+
+@pytest.fixture
+def app_with_import_hook():
+    """불러오기(merge_imported)를 직접 부를 수 있게 app.py 복사본 끝에 시험용 코드를 붙입니다.
+    components 폴더 경로 때문에 복사본은 app.py 옆에 잠깐 만들고 지웁니다."""
+    copy = ROOT / "_test_app_copy.py"
+    copy.write_text(
+        (ROOT / "app.py").read_text(encoding="utf-8")
+        + "\nif ss.get('_test_import') is not None:\n"
+          "    ss['_test_result'] = merge_imported(ss.pop('_test_import'))[1]\n",
+        encoding="utf-8",
+    )
+    yield str(copy)
+    copy.unlink(missing_ok=True)
+
+
+def test_broken_import_file_does_not_crash(app_with_import_hook):
+    broken = [
+        {"info": {"competition_name": "id 없음", "deadline": "2026-12-20"}, "url": "https://a.example/1"},
+        {"id": "x", "info": "딕셔너리가 아님"},
+        "문자열",
+        {"id": "y", "info": {"competition_name": "URL 중복", "deadline": "2026-02-30"}, "url": "https://a.example/1"},
+        {"id": "z", "info": {"competition_name": "목록 값", "prize_details": ["리스트"],
+                             "participation_type": "개인", "max_team_members": "25명"},
+         "url": "https://a.example/2"},
+    ]
+    at = AppTest.from_file(app_with_import_hook, default_timeout=60)
+    at.session_state["_test_import"] = broken
+    run(at)
+    assert at.session_state["_test_result"] == 3  # 건너뛴 개수
+    saved = at.session_state["saved"]
+    assert [r["info"]["competition_name"] for r in saved] == ["id 없음", "목록 값"]
+    assert all(r["id"] for r in saved)
+    assert saved[1]["info"]["max_team_members"] == "공고에 미기재"  # 모순 정리 규칙도 적용
+    run(at)  # 다시 그려도 오류 없음

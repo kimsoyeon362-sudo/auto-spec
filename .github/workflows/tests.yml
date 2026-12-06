@@ -1,0 +1,19 @@
+# GitHub에 올릴 때마다 자동 테스트 (인터넷·API 키 없이 돌아가는 테스트만)
+# 결과는 GitHub 저장소의 Actions 탭에서 확인
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"   # Streamlit Cloud와 같은 버전
+          cache: pip
+      - run: pip install -r requirements-dev.txt
+      - run: python -m pytest -q
