@@ -282,15 +282,19 @@ st.markdown(
         min-width: 230px; }}
     .card-top {{ display: flex; align-items: center; gap: 0.35rem; }}
     .card-due {{ margin-left: auto; color: {MUTED}; font-size: 0.74rem; white-space: nowrap; }}
-    .card-meta {{ margin-top: 0.55rem; font-size: 0.8rem; color: {TEXT}; line-height: 1.6; }}
+    .card-meta {{ margin-top: 0.55rem; font-size: 0.8rem; color: {TEXT}; line-height: 1.6; min-height: 3.2em; }}
+    .card-meta > div {{ white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
     .card-meta .k {{ color: {MUTED}; margin-right: 0.4rem; }}
-    .card-tags {{ margin-top: 0.45rem; }}
+    .card-tags {{ margin-top: 0.45rem; min-height: 1.35rem; }}  /* 태그가 없어도 카드 높이 유지 */
     .tag {{ display: inline-block; margin: 0 0.25rem 0.2rem 0; padding: 0.05rem 0.45rem; border-radius: 4px;
         font-size: 0.72rem; color: {MUTED}; background: {SUBTLE}; }}
     .tag.example {{ color: {MUTED}; background: {BG}; box-shadow: inset 0 0 0 1px {BORDER}; }}
-    .example-note {{ font-size: 0.82rem; color: {MUTED}; padding: 0.5rem 0.8rem; border-radius: 8px;
-        background: {CELL}; border: 1px solid {BORDER}; }}
-    .st-key-clear_examples button {{ border-color: transparent; background: transparent; }}
+    .st-key-example_banner {{ background: {CELL}; border: 1px solid {BORDER}; border-radius: 8px;
+        padding: 0.25rem 0.4rem 0.25rem 0.8rem; }}
+    .example-note {{ font-size: 0.82rem; color: {MUTED}; }}
+    .st-key-clear_examples {{ align-items: flex-end; }}
+    .st-key-clear_examples button {{ border-color: transparent; background: transparent; width: fit-content;
+        white-space: nowrap; min-height: 2rem; }}
     .st-key-clear_examples button p {{ color: {MUTED}; font-size: 0.85rem; }}
     .st-key-clear_examples button:hover {{ background: {HOVER}; }}
     .status {{ display: inline-block; padding: 0.05rem 0.45rem; border-radius: 4px; font-size: 0.74rem; font-weight: 600; }}
@@ -301,9 +305,11 @@ st.markdown(
     [class*="st-key-card"] .stElementContainer {{ position: static !important; }}
     [class*="st-key-card"] .stButton {{ position: absolute; inset: 0; z-index: 2; width: auto !important; }}
     [class*="st-key-card"] .stButton button {{ width: 100%; height: 100%; opacity: 0; cursor: pointer; }}
+    /* 제목은 항상 두 줄 높이: 한 줄 제목 옆에 두 줄 제목이 있어도 주최·상금·태그 줄이 일직선 */
     .card-name {{ font-weight: 600; color: {TEXT}; line-height: 1.4; font-size: 0.95rem; margin-top: 0.55rem;
-        display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }}
-    .card-sub {{ color: {MUTED}; font-size: 0.8rem; margin-top: 0.15rem; }}
+        min-height: 2.8em; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }}
+    .card-sub {{ color: {MUTED}; font-size: 0.8rem; margin-top: 0.15rem;
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
     .badge {{ display: inline-block; padding: 0.05rem 0.45rem; border-radius: 4px; font-size: 0.78rem;
         font-weight: 600; white-space: nowrap; }}
 
@@ -336,12 +342,15 @@ st.markdown(
     .key-summary li {{ margin: 0.1rem 0; color: {TEXT}; }}
 
     /* 캘린더 */
-    .cal-title {{ text-align: center; font-weight: 700; font-size: 1.1rem; color: {TEXT}; }}
+    .cal-title {{ font-weight: 700; font-size: 1.1rem; color: {TEXT}; }}
+    .st-key-cal_nav [data-testid="stHorizontalBlock"] {{ gap: 0.3rem; }}
+    .st-key-cal_nav button {{ min-height: 2rem; padding: 0.1rem 0.5rem; }}
     .cal-grid {{ display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); margin-top: 0.6rem;
         border-top: 1px solid {BORDER}; border-left: 1px solid {BORDER}; }}
+    .cal-head:first-child {{ color: {URGENT}; }}  /* 일요일 */
     .cal-head {{ padding: 0.35rem; font-size: 0.76rem; color: {MUTED}; text-align: center;
         border-right: 1px solid {BORDER}; border-bottom: 1px solid {BORDER}; background: {SIDEBAR}; }}
-    .cal-cell {{ min-height: 92px; padding: 0.3rem; border-right: 1px solid {BORDER}; border-bottom: 1px solid {BORDER}; }}
+    .cal-cell {{ min-height: 82px; padding: 0.3rem; border-right: 1px solid {BORDER}; border-bottom: 1px solid {BORDER}; }}
     .cal-cell.empty {{ background: {SIDEBAR}; }}
     .cal-day {{ font-size: 0.78rem; color: {MUTED}; margin-bottom: 0.2rem; }}
     .cal-cell.today .cal-day {{ display: inline-block; min-width: 1.4rem; text-align: center; border-radius: 999px;
@@ -1212,11 +1221,14 @@ def render_archive() -> None:
     head, search_col, view_col = st.columns([4, 3, 1.6], vertical_alignment="center")
     head.markdown(f'<div class="page-title">{esc(title)}</div>', unsafe_allow_html=True)
     query = search_col.text_input("검색", placeholder="이름 또는 주최 기관 검색", label_visibility="collapsed")
-    view = view_col.segmented_control("보기", VIEWS, key="view", label_visibility="collapsed") or "카드"
+    # 칸을 꽉 채워서 오른쪽 끝선이 아래(예시 안내·캘린더 이동 버튼)와 맞게
+    view = view_col.segmented_control("보기", VIEWS, key="view", label_visibility="collapsed",
+                                      width="stretch") or "카드"
 
     examples = [r for r in ss.saved if r.get("example")]
     if examples:
-        note_col, clear_col = st.columns([5, 1.2], vertical_alignment="center")
+        with st.container(key="example_banner"):  # 회색 안내 상자 안 오른쪽 끝에 '예시 지우기'
+            note_col, clear_col = st.columns([5, 1.1], vertical_alignment="center")
         note_col.markdown(
             f'<div class="example-note">실제 공모전 사이트의 IT 공고 {len(examples)}개를 예시로 넣어 두었어요. '
             '마감이 지나면 "마감"으로 옮겨져요.</div>', unsafe_allow_html=True)
@@ -1247,17 +1259,19 @@ def render_calendar(records: list[dict]) -> None:
 
     today = datetime.now(KST).date()
     year, month = ss.cal_month or (today.year, today.month)
-    prev_col, title_col, today_col, next_col = st.columns([1, 4, 1, 1], vertical_alignment="center")
-    if prev_col.button("◀ 이전 달", width="stretch"):
-        ss.cal_month = shift_month(year, month, -1)
-        st.rerun()
+    title_col, nav_col = st.columns([5, 2], vertical_alignment="center")
     title_col.markdown(f'<div class="cal-title">{year}년 {month}월</div>', unsafe_allow_html=True)
-    if today_col.button("이번 달", width="stretch"):
-        ss.cal_month = (today.year, today.month)
-        st.rerun()
-    if next_col.button("다음 달 ▶", width="stretch"):
-        ss.cal_month = shift_month(year, month, 1)
-        st.rerun()
+    with nav_col, st.container(key="cal_nav"):  # [◀][이번 달][▶] 한 묶음, 오른쪽 정렬
+        prev_col, today_col, next_col = st.columns([1, 1.6, 1], gap="small")
+        if prev_col.button("◀", width="stretch", help="이전 달"):
+            ss.cal_month = shift_month(year, month, -1)
+            st.rerun()
+        if today_col.button("이번 달", width="stretch"):
+            ss.cal_month = (today.year, today.month)
+            st.rerun()
+        if next_col.button("▶", width="stretch", help="다음 달"):
+            ss.cal_month = shift_month(year, month, 1)
+            st.rerun()
 
     by_day: dict[int, list[dict]] = {}
     for record in records:
