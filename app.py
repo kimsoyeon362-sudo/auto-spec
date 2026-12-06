@@ -52,8 +52,8 @@ from extractor import (  # noqa: E402
     MAX_IMAGES, NOT_STATED, ExtractError, extract_info, extract_info_from_images, find_urls,
 )
 from extractor import _fix_contradictions as fix_contradictions  # noqa: E402
-from fetcher import fetch_html, fetch_image, normalize_url  # noqa: E402
-from parser import ImageOnlyError, ParseError, parse_html  # noqa: E402
+from fetcher import fetch_html, fetch_image, fetch_rendered_text, normalize_url  # noqa: E402
+from parser import ImageOnlyError, ParseError, ScriptRenderedError, parse_html  # noqa: E402
 
 
 # ── 색·항목 정의 (ui.py와 동일) ──────────────────────────
@@ -163,10 +163,22 @@ st.markdown(
 
     /* 로고: 넓은 화면은 사이드바에, 휴대폰(사이드바가 접힘)은 본문 위에 */
     .brand {{ display: flex; align-items: baseline; gap: 0.7rem; margin-bottom: 0.6rem; flex-wrap: wrap; }}
-    .brand.side {{ flex-direction: column; gap: 0; margin: 0 0 0.1rem 0.35rem; }}
-    .brand.side .logo {{ font-size: 1.3rem; }}
-    .brand.side .tagline {{ font-size: 0.8rem; }}
-    @media (min-width: 768px) {{ .brand.main {{ display: none; }} }}
+    .brand .mark {{ width: 34px; height: 34px; flex: none; align-self: center; }}
+    .brand .brand-text {{ display: flex; flex-direction: column; gap: 0; }}
+    .brand.side {{ align-items: center; gap: 0.6rem; margin: 0 0 0.1rem 0.35rem; }}
+    .brand.side .logo {{ font-size: 1.2rem; line-height: 1.2; }}
+    .brand.side .tagline {{ font-size: 0.76rem; }}
+    .brand.main {{ align-items: center; gap: 0.6rem; }}
+    .brand.main .brand-text {{ flex-direction: row; align-items: baseline; gap: 0.7rem; }}
+    /* 사이드바 위쪽 빈칸(접기 버튼 « 자리)으로 로고를 끌어올림: 접기 버튼은 오른쪽이라 겹치지 않음 */
+    @media (min-width: 768px) {{ .st-key-logo_side {{ margin-top: -2.6rem; }} }}
+    @media (min-width: 768px) {{ .st-key-logo_main {{ display: none; }} }}
+    /* 로고 클릭: 카드처럼 투명 버튼을 로고 전체에 덮음 */
+    [class*="st-key-logo_"] {{ position: relative; gap: 0; width: fit-content; cursor: pointer; }}
+    [class*="st-key-logo_"] .stElementContainer {{ position: static !important; }}
+    [class*="st-key-logo_"] .stButton {{ position: absolute; inset: 0; z-index: 2; width: auto !important; }}
+    [class*="st-key-logo_"] .stButton button {{ width: 100%; height: 100%; opacity: 0; cursor: pointer; }}
+    [class*="st-key-logo_"]:hover .logo {{ opacity: 0.75; }}
     .brand .logo {{ font-size: 1.5rem; font-weight: 700; letter-spacing: -0.02em; color: {TEXT}; }}
     .brand .logo span {{ color: {ACCENT}; }}
     .brand .tagline {{ color: {MUTED}; font-size: 0.92rem; }}
@@ -180,7 +192,7 @@ st.markdown(
         section[data-testid="stSidebar"][data-collapsed="false"] {{ width: 248px !important; min-width: 248px !important; }}
         /* 접으면 자리도 비워서 본문이 왼쪽 끝까지 넓어지게 (전에는 248px 빈칸이 남았음) */
         section[data-testid="stSidebar"][data-collapsed="true"] {{ width: 0 !important; min-width: 0 !important; }}
-        body:has(section[data-testid="stSidebar"][data-collapsed="true"]) .brand.main {{ display: flex; }} }}
+        body:has(section[data-testid="stSidebar"][data-collapsed="true"]) .st-key-logo_main {{ display: flex; }} }}
     section[data-testid="stSidebar"] [data-testid="stSidebarContent"] {{ padding-top: 0; }}
     section[data-testid="stSidebar"] [data-testid="stSidebarUserContent"] {{ padding-top: 0.2rem; }}
     section[data-testid="stSidebar"] [data-testid="stVerticalBlock"] {{ gap: 0.5rem; }}
@@ -613,6 +625,7 @@ ss.setdefault("last_pick", None)
 ss.setdefault("analysis_count", 0)
 ss.setdefault("storage_loaded", False)
 ss.setdefault("pending_url", "")
+ss.setdefault("show_home", False)     # 로고를 눌러 첫 화면을 보는 중
 ss.setdefault("box", "전체")          # 왼쪽 보관함 필터
 ss.setdefault("view", "카드")         # 보관함 보기 방식 (카드 / 캘린더)
 ss.setdefault("cal_month", None)      # 캘린더에서 보고 있는 달 (연, 월)
@@ -646,7 +659,7 @@ def save_current() -> None:
         ss.saved.remove(existing)
     ss.saved.insert(0, record)
     ss.list_ver += 1
-    set_status("저장했습니다." if not existing else "이미 저장된 공고를 새 내용으로 바꿨습니다.")
+    set_status("저장했어요." if not existing else "이미 저장된 공고라 새 내용으로 바꿨어요.")
 
 
 @st.dialog("공고 삭제")
@@ -657,7 +670,7 @@ def confirm_delete() -> None:
     if left.button("삭제", type="primary", width="stretch"):
         ss.saved = [r for r in ss.saved if r["id"] != record["id"]]
         open_record(None)
-        set_status("삭제했습니다.")
+        set_status("삭제했어요.")
         st.rerun()
     if right.button("취소", width="stretch"):
         st.rerun()
@@ -719,12 +732,17 @@ def cached_extract(title: str, body: str, url: str, images: list | None) -> dict
     return info
 
 
+def title_from_html(html_text: str) -> str:
+    match = re.search(r"<title[^>]*>(.*?)</title>", html_text, re.IGNORECASE | re.DOTALL)
+    return " ".join(html.unescape(match.group(1)).split()) if match else ""
+
+
 def run_analysis(url: str, area) -> None:
     if not os.getenv("OPENAI_API_KEY"):
-        set_status("OpenAI API 키가 설정되지 않았습니다. Streamlit Secrets를 확인하세요.", error=True)
+        set_status("AI 서비스 설정(API 키)에 문제가 있어 분석할 수 없어요. 관리자에게 알려 주세요.", error=True)
         return
     if ss.analysis_count >= SESSION_LIMIT:
-        set_status(f"한 번 접속에 {SESSION_LIMIT}번까지 분석할 수 있어요. 잠시 후 다시 이용해 주세요.", error=True)
+        set_status(f"한 번 접속에 {SESSION_LIMIT}번까지 분석할 수 있어요. 페이지를 새로 열면 다시 할 수 있어요.", error=True)
         return
     progress = area.progress(0, text=STEPS[0] + "… (1/3)")
     try:
@@ -733,6 +751,19 @@ def run_analysis(url: str, area) -> None:
         try:
             title, body = parse_html(html_text, url)
             images = None
+            if not body.strip():  # 본문이 통째로 비어 있으면 화면을 그린 뒤 불러오는 사이트일 수 있음
+                raise ScriptRenderedError("공고 본문을 찾지 못했어요. 목록 페이지가 아니라 공고 하나를 연 상세 페이지 주소인지 확인해 주세요.")
+        except ScriptRenderedError as notice:
+            # 씽굿·데이콘처럼 자바스크립트로 그리는 사이트: 외부 읽기 서비스로 다시 읽기 (10초 안팎)
+            progress.progress(1 / 3, text="이 사이트는 화면을 그린 뒤 글을 불러와서, 브라우저로 다시 읽는 중… (10초쯤)")
+            try:
+                rendered_title, body = fetch_rendered_text(url)
+            except (ValueError, RuntimeError):
+                raise ParseError(str(notice)) from notice
+            title = rendered_title or title_from_html(html_text)
+            images = None
+            if len(body.strip()) < 100:
+                raise ParseError(str(notice)) from notice
         except ImageOnlyError as notice:
             # 글 없이 포스터 이미지로만 된 공고: 이미지를 내려받아 이미지로 분석합니다.
             progress.progress(1 / 3, text="포스터 이미지를 가져오는 중… (2/3)")
@@ -747,7 +778,7 @@ def run_analysis(url: str, area) -> None:
             if not images:
                 raise ParseError(str(notice)) from notice
         if images is None and not body.strip():
-            raise ValueError("공고 본문을 찾지 못했습니다. 목록 페이지가 아닌 상세 공고 페이지인지 확인하세요.")
+            raise ValueError("공고 본문을 찾지 못했어요. 목록 페이지가 아니라 공고 하나를 연 상세 페이지 주소인지 확인해 주세요.")
         progress.progress(2 / 3, text=STEPS[2] + "… (3/3)")
         info = cached_extract(title, body, url, images)
         ss.analysis_count += 1
@@ -755,12 +786,12 @@ def run_analysis(url: str, area) -> None:
         set_status(str(error), error=True)
         return
     except Exception as error:  # noqa: BLE001
-        set_status(f"예상하지 못한 오류가 발생했습니다 ({type(error).__name__}).", error=True)
+        set_status(f"예상하지 못한 오류가 생겼어요 ({type(error).__name__}). 잠시 후 다시 시도해 주세요.", error=True)
         return
     finally:
         progress.empty()
     open_record({"id": None, "url": url, "title": title, "saved_at": None, "info": info})
-    set_status("분석을 마쳤습니다. 내용을 확인하고 저장하세요.")
+    set_status("분석을 마쳤어요. 내용을 확인하고 저장하세요.")
 
 
 MIN_PASTED_TEXT = 150  # 주소 없이 이 글자 수 이상 붙여 넣으면 '공고 글'로 보고 바로 분석
@@ -769,10 +800,10 @@ MIN_PASTED_TEXT = 150  # 주소 없이 이 글자 수 이상 붙여 넣으면 '�
 def run_text_analysis(text: str, area) -> None:
     """주소로는 읽을 수 없는 사이트(씽굿·티핑 등): 공고 글을 직접 붙여 넣어 분석합니다."""
     if not os.getenv("OPENAI_API_KEY"):
-        set_status("OpenAI API 키가 설정되지 않았습니다. Streamlit Secrets를 확인하세요.", error=True)
+        set_status("AI 서비스 설정(API 키)에 문제가 있어 분석할 수 없어요. 관리자에게 알려 주세요.", error=True)
         return
     if ss.analysis_count >= SESSION_LIMIT:
-        set_status(f"한 번 접속에 {SESSION_LIMIT}번까지 분석할 수 있어요. 잠시 후 다시 이용해 주세요.", error=True)
+        set_status(f"한 번 접속에 {SESSION_LIMIT}번까지 분석할 수 있어요. 페이지를 새로 열면 다시 할 수 있어요.", error=True)
         return
     progress = area.progress(2 / 3, text="붙여 넣은 공고 글을 정리하는 중…")
     try:
@@ -782,7 +813,7 @@ def run_text_analysis(text: str, area) -> None:
         set_status(str(error), error=True)
         return
     except Exception as error:  # noqa: BLE001
-        set_status(f"예상하지 못한 오류가 발생했습니다 ({type(error).__name__}).", error=True)
+        set_status(f"예상하지 못한 오류가 생겼어요 ({type(error).__name__}). 잠시 후 다시 시도해 주세요.", error=True)
         return
     finally:
         progress.empty()
@@ -829,14 +860,14 @@ def render_toolbar() -> None:
             if typed == app_password():
                 ss.unlocked = True
                 st.rerun()
-            st.error("비밀번호가 맞지 않습니다.")
+            st.error("비밀번호가 맞지 않아요.")
 
     if ss.pending_url and not locked and not ss.editing:
         url, ss.pending_url = ss.pending_url, ""
         run_analysis(url, progress_area)
         st.rerun()
     elif ss.pending_url and locked:
-        st.info("북마크 버튼으로 보낸 공고가 있어요. 비밀번호를 입력하면 바로 분석합니다.")
+        st.info("북마크 버튼으로 보낸 공고가 있어요. 비밀번호를 입력하면 바로 분석해요.")
 
     if submitted:
         text = url_value.strip()
@@ -931,7 +962,7 @@ def render_card(record: dict) -> None:
         )
         if st.button("열기", key=f"open_{record['id']}"):
             if ss.editing:
-                set_status("수정 중에는 다른 공고를 열 수 없습니다. 저장하거나 취소하세요.", error=True)
+                set_status("수정 중에는 다른 공고를 열 수 없어요. 먼저 저장하거나 취소하세요.", error=True)
             else:
                 open_record(record)
             st.rerun()
@@ -994,9 +1025,10 @@ def merge_imported(data: list) -> tuple[list[dict], int]:
 # 사이트를 둘러보다가 북마크 버튼을 누르면 '?url=지금 보던 공고'로 이 앱이 열려 바로 분석됩니다.
 APP_URL = os.getenv("APP_URL", "https://auto-spec-soyeon.streamlit.app").rstrip("/")
 # (이름, 목록 주소, 아이콘 주소, 안내) — 아이콘 위치가 사이트마다 달라 직접 지정
-# 안내 "링크 열기 전용": 공고 내용을 자바스크립트로 나중에 불러와서 주소만으로는 분석이 안 되는 곳(2026-12-06 확인).
-#   둘러보기용이고, 공고 글을 복사해 붙여 넣으면 분석 가능. 라우드소싱은 의뢰형 디자인 마켓이라 일부러 뺌.
-LINK_ONLY = "링크 열기 전용"
+# 안내 "느릴 수 있음": 공고 내용을 자바스크립트로 나중에 불러오는 곳. 분석할 때 외부 읽기 서비스
+#   (fetcher.fetch_rendered_text)로 한 번 더 읽어서 10초쯤 더 걸림. 씽굿·데이콘·Hola는 확인됨(2026-12-06),
+#   나머지는 공고 주소를 못 구해 미확인. 라우드소싱은 의뢰형 디자인 마켓이라 일부러 뺌.
+LINK_ONLY = "느릴 수 있음"
 CONTEST_SITES = [  # 종합 공모전·대외활동
     ("위비티", "https://www.wevity.com/?c=find&s=1", "https://www.wevity.com/favicon.ico", ""),
     ("링커리어", "https://linkareer.com/list/contest", "https://linkareer.com/images/favicon.ico", ""),
@@ -1018,11 +1050,11 @@ FIELD_SITES = [  # 분야별 (IT·AI / 디자인 / 창업)
     ("데이콘 · 데이터·AI", "https://dacon.io/competitions", "https://dacon.io/favicon.ico", LINK_ONLY),
     ("해커블 · 해커톤", "https://hackable.co.kr/", "https://hackable.co.kr/favicon.ico", LINK_ONLY),
     ("Hola · IT 행사", "https://holaworld.io/hola-it", "https://holaworld.io/favicon.ico", LINK_ONLY),
-    ("디자인정글 · 디자인", "https://www.jungle.co.kr/contest", "https://www.jungle.co.kr/res/icons/jungle.png", LINK_ONLY),
+    ("디자인정글 · 디자인", "https://www.jungle.co.kr/contest", "https://www.jungle.co.kr/res/icons/jungle.png", ""),
     ("K-Startup · 창업", "https://www.k-startup.go.kr/", "https://www.k-startup.go.kr/cubersc/cube.ico", LINK_ONLY),
 ]
-LINK_ONLY_TIP = ("이 사이트는 공고 내용을 화면을 연 뒤에 따로 불러와서 주소만으로는 자동 분석이 안 돼요. "
-                 "공고 글을 전체 복사해 위 입력칸에 붙여 넣으면 분석할 수 있어요.")
+LINK_ONLY_TIP = ("이 사이트는 화면을 연 뒤에 공고 내용을 따로 불러와서, 분석할 때 브라우저로 한 번 더 읽어요(10초쯤 더 걸림). "
+                 "그래도 안 되면 공고 글을 전체 복사해 위 입력칸에 붙여 넣으세요.")
 BOOKMARKLET = (
     "javascript:(()=>{window.open('" + APP_URL
     + "/?url='+encodeURIComponent(location.href),'_blank')})()"
@@ -1118,7 +1150,7 @@ def render_bookmark_help() -> None:
     )
     st.markdown(
         '<div class="small muted">설치 방법<br>'
-        '1. 위 파란 버튼을 브라우저 즐겨찾기 줄로 끌어다 놓아요 (즐겨찾기 줄이 안 보이면 Ctrl+Shift+B)<br>'
+        '1. 위 \'auto-spec으로 보내기\' 버튼을 브라우저 즐겨찾기 줄로 끌어다 놓아요 (즐겨찾기 줄이 안 보이면 Ctrl+Shift+B)<br>'
         '2. 공모전 사이트에서 공고 상세 화면을 연 뒤 즐겨찾기 줄의 버튼을 눌러요<br>'
         '끌어다 놓기가 안 되면 새 즐겨찾기를 만들고 주소 칸에 아래 코드를 붙여 넣으세요.</div>',
         unsafe_allow_html=True,
@@ -1149,19 +1181,53 @@ def render_files() -> None:
             if not isinstance(data, list):
                 raise ValueError
             new, skipped = merge_imported(data)
-            message = f"공고 {len(new)}개를 불러왔습니다."
+            message = f"공고 {len(new)}개를 불러왔어요."
             if skipped:
                 message += f" (이미 있거나 형식이 맞지 않는 {skipped}개는 건너뜀)"
             set_status(message)
             st.rerun()
         except (ValueError, UnicodeDecodeError):
-            set_status("saved_contests.json 형식의 파일만 불러올 수 있습니다.", error=True)
+            set_status("이 앱에서 내보낸 saved_contests.json 파일만 불러올 수 있어요.", error=True)
 
 
 # ── 왼쪽 사이드바: 보관함 메뉴 + 공고 찾기 ───────────────
 def choose_box(box: str) -> None:
     ss.box = box
     open_record(None)  # 메뉴를 누르면 보관함 화면으로
+    ss.show_home = False
+
+
+def go_home() -> None:
+    """로고를 누르면 첫 화면(사용법 3단계 + 예시)으로. 저장한 공고가 있어도 볼 수 있게."""
+    if ss.editing:
+        set_status("수정 중에는 이동할 수 없어요. 먼저 저장하거나 취소하세요.", error=True)
+        return
+    open_record(None)
+    ss.show_home = True
+
+
+# 로고 마크: 긴 공고를 짧은 줄로 정리한다는 뜻의 세 줄 + 마감(빨간 점). 모노크롬 팔레트에 맞춤.
+LOGO_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
+    '<rect width="32" height="32" rx="8" fill="#18181B"/>'
+    '<rect x="8" y="9" width="16" height="3" rx="1.5" fill="#FFFFFF"/>'
+    '<rect x="8" y="14.5" width="11" height="3" rx="1.5" fill="#FFFFFF" fill-opacity="0.75"/>'
+    '<rect x="8" y="20" width="7" height="3" rx="1.5" fill="#FFFFFF" fill-opacity="0.5"/>'
+    '<circle cx="22.5" cy="21.5" r="2.6" fill="#E11D48"/></svg>'
+)
+LOGO_DATA_URI = "data:image/svg+xml;base64," + __import__("base64").b64encode(LOGO_SVG.encode()).decode()
+
+
+def render_logo(where: str) -> None:
+    """로고 + 그 위를 덮는 투명 버튼(카드와 같은 방식). where: side(사이드바) / main(본문 위, 휴대폰·사이드바 접힘)"""
+    with st.container(key=f"logo_{where}"):
+        st.markdown(
+            f'<div class="brand {where}"><img class="mark" src="{LOGO_DATA_URI}" alt="">'
+            '<div class="brand-text"><div class="logo">auto<span>-</span>spec</div>'
+            '<div class="tagline">공모전 공고, 한눈에 정리</div></div></div>',
+            unsafe_allow_html=True,
+        )
+        st.button("처음 화면으로", key=f"logobtn_{where}", on_click=go_home)
 
 
 def site_list_html(sites: list[tuple], last: bool = False) -> str:
@@ -1176,16 +1242,12 @@ def site_list_html(sites: list[tuple], last: bool = False) -> str:
 
 def render_sidebar() -> None:
     with st.sidebar:
-        st.markdown(
-            '<div class="brand side"><div class="logo">auto<span>-</span>spec</div>'
-            '<div class="tagline">공모전 공고, 한눈에 정리</div></div>',
-            unsafe_allow_html=True,
-        )
+        render_logo("side")
 
         st.markdown('<div class="nav-title">내 보관함</div>', unsafe_allow_html=True)
         for box in BOXES:
             count = sum(1 for r in ss.saved if in_box(r, box))
-            active = ss.box == box and ss.current is None
+            active = ss.box == box and ss.current is None and not ss.show_home
             with st.container(key=("navsel_" if active else "nav_") + str(BOXES.index(box))):
                 st.button(f"{box} {count}", key=f"box_{box}", width="stretch",
                           on_click=choose_box, args=(box,))
@@ -1212,7 +1274,7 @@ VIEWS = ["카드", "캘린더"]
 
 
 def render_archive() -> None:
-    if not ss.saved:
+    if not ss.saved or ss.show_home:
         render_welcome()
         return
 
@@ -1333,7 +1395,7 @@ def render_summary(info: dict) -> None:
         due = "마감일 확인 필요"
     else:
         due = "마감 " + info["deadline"].replace("-", ".")
-        due += " · 마감되었습니다" if days < 0 else " · 오늘 마감" if days == 0 else ""
+        due += " · 마감됐어요" if days < 0 else " · 오늘 마감" if days == 0 else ""
     eligibility = info.get("participant_eligibility")
     eligibility = " ".join(str(eligibility).split()) if has_value(eligibility) else "-"
     prize = info.get("prize_details")
@@ -1436,7 +1498,7 @@ def render_sections(info: dict) -> None:
         parts.append(f'<div class="box"><div class="section-title">{section}</div><table class="kv">{rows}</table></div>')
 
     if not shown_any:
-        parts.append('<p class="muted">공고에서 정리할 수 있는 정보를 찾지 못했습니다.</p>')
+        parts.append('<p class="muted">공고에서 정리할 수 있는 정보를 찾지 못했어요.</p>')
 
     missing = [LABELS[k] for k in LABELS if k not in SHOWN_ON_TOP and not has_value(info.get(k))]
     if missing:
@@ -1447,7 +1509,7 @@ def render_sections(info: dict) -> None:
 def render_edit_form(record: dict, info: dict) -> None:
     with st.form("edit", border=False):
         note, cancel_col, save_col = st.columns([5, 0.9, 0.9], vertical_alignment="center")
-        note.markdown('<span class="muted">내용을 수정하는 중입니다. 빈칸은 \'공고에 미기재\'로 저장됩니다.</span>',
+        note.markdown('<span class="muted">내용을 수정하는 중이에요. 빈칸은 \'공고에 미기재\'로 저장돼요.</span>',
                       unsafe_allow_html=True)
         cancelled = cancel_col.form_submit_button("취소", width="stretch")
         saved = save_col.form_submit_button("저장", type="primary", width="stretch")
@@ -1481,7 +1543,7 @@ def render_edit_form(record: dict, info: dict) -> None:
         info.update({k: (v or NOT_STATED) for k, v in values.items()})
         ss.editing = False
         ss.list_ver += 1
-        set_status("수정한 내용을 반영했습니다.")
+        set_status("수정한 내용을 반영했어요.")
         st.rerun()
 
 
@@ -1521,27 +1583,38 @@ def render_welcome() -> None:
         '<div class="muted">긴 공고문을 끝까지 읽지 않아도 참가 자격, 마감일, 상금, 제출 서류를 바로 확인할 수 있어요.</div>'
         '<div class="steps">'
         '<div class="step"><div class="num">STEP 1</div><div class="title">공고 URL 붙여넣기</div>'
-        '<div class="desc">위비티, 올콘 같은 공모전 사이트의 상세 페이지 주소를 위 입력칸에 넣거나, 왼쪽 메뉴의 북마크 버튼으로 바로 보내세요.</div></div>'
+        '<div class="desc">공모전 사이트에서 공고 하나를 연 상세 페이지 주소를 위 입력칸에 넣으세요. 주소로 안 되는 공고는 글을 통째로 붙여 넣어도 돼요.</div></div>'
         '<div class="step"><div class="num">STEP 2</div><div class="title">항목별로 자동 정리</div>'
-        '<div class="desc">공고 본문을 읽고 참가 자격, 일정, 시상, 접수 방법을 나눠서 보여 줍니다.</div></div>'
+        '<div class="desc">공고를 읽고 참가 자격, 일정, 시상, 접수 방법을 항목별로 나눠 보여 줘요. 3줄 요약도 함께 나와요.</div></div>'
         '<div class="step"><div class="num">STEP 3</div><div class="title">저장하고 마감 관리</div>'
-        '<div class="desc">저장한 공고는 마감일 순으로 정렬되고, 임박한 공고는 색으로 표시됩니다.</div></div>'
+        '<div class="desc">저장한 공고는 마감일 순으로 정렬되고, 마감이 가까우면 색으로 표시돼요. 진행 상태와 캘린더로도 관리할 수 있어요.</div></div>'
         '</div></div>',
         unsafe_allow_html=True,
     )
-    left, right, _ = st.columns([1.6, 1.2, 3])
-    if left.button(f"예시 공고 {len(load_examples())}개 넣어 보기", type="primary", width="stretch",
-                   disabled=not load_examples()):
+    has_examples = any(r.get("example") for r in ss.saved)
+    # 보이는 버튼만 왼쪽부터 차례로 (안 보이는 버튼 자리가 빈칸으로 남지 않게)
+    slots = iter(st.columns([1.6, 1.4, 1.4, 1]))
+    left = next(slots) if not has_examples else None
+    right = next(slots)
+    back = next(slots)
+    if left is not None and left.button(f"예시 공고 {len(load_examples())}개 넣어 보기", type="primary",
+                                        width="stretch", disabled=not load_examples()):
+        ss.show_home = False
         new, _ = merge_imported(load_examples())
         set_status(f"실제 IT 공모전 예시 {len(new)}개를 보관함에 넣었어요. 필요 없으면 '예시 지우기'를 누르세요.")
         st.rerun()
     if right.button("가상 샘플 1개 보기", width="stretch"):
         open_record(json.loads(json.dumps(SAMPLE)))
         st.rerun()
+    if ss.saved and back.button(f"내 보관함 보기 ({len(ss.saved)})", width="stretch",
+                                type="primary" if has_examples else "secondary"):
+        ss.show_home = False
+        st.rerun()
 
 
 def back_to_archive() -> None:
     open_record(None)
+    ss.show_home = False
 
 
 def render_detail() -> None:
@@ -1611,7 +1684,7 @@ def sync_browser_storage() -> None:
     if isinstance(data, list) and data:
         new, _ = merge_imported(data)
         if new and not ss.status[0]:
-            set_status(f"이 브라우저에 저장해 둔 공고 {len(new)}개를 불러왔습니다.")
+            set_status(f"이 브라우저에 저장해 둔 공고 {len(new)}개를 불러왔어요.")
     st.rerun()
 
 
@@ -1629,11 +1702,7 @@ def scroll_to_top_once() -> None:
 # ── 화면 조립 ────────────────────────────────────────────
 # 왼쪽: 사이드바(보관함 메뉴·공고 찾기) / 위: 고정 입력 줄 / 가운데: 보관함(카드·캘린더) 또는 공고 상세
 render_sidebar()
-st.markdown(
-    '<div class="brand main"><div class="logo">auto<span>-</span>spec</div>'
-    '<div class="tagline">공모전 공고, 한눈에 정리</div></div>',
-    unsafe_allow_html=True,
-)
+render_logo("main")
 render_toolbar()
 scroll_to_top_once()
 if ss.current is not None:

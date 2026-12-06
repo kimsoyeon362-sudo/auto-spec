@@ -56,3 +56,19 @@ def test_redirect_to_internal_address_is_blocked(monkeypatch):
             fetcher.fetch_html(f"http://127.0.0.1:{port}/notice")
     finally:
         server.shutdown()
+
+
+def test_reader_never_receives_internal_addresses():
+    with pytest.raises(ValueError, match="내부 네트워크"):
+        fetcher.fetch_rendered_text("http://169.254.169.254/latest/meta-data")
+
+
+def test_reader_text_is_cleaned():
+    raw = ("Title: 2026 테스트 해커톤\n\nURL Source: https://x.example\n\nMarkdown Content:\n"
+           "![로고](https://x.example/logo.png)\n* 접수기간 2026-12-01 ~ 2026-12-20\n"
+           "[접수하기](https://x.example/apply)\n---\n* 접수기간 2026-12-01 ~ 2026-12-20\n")
+    title, body = fetcher._clean_reader_text(raw)
+    assert title == "2026 테스트 해커톤"
+    assert "logo.png" not in body                       # 이미지 표시는 지움
+    assert "접수하기: https://x.example/apply" in body    # 링크는 '글자: 주소'로 살림
+    assert body.count("접수기간") == 2 and "---" not in body

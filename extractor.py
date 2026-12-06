@@ -91,7 +91,7 @@ def _get_client() -> OpenAI:
     load_dotenv(override=True)
     api_key = os.getenv("OPENAI_API_KEY")
     if not api_key:
-        raise ExtractError(".env 파일에서 OPENAI_API_KEY를 찾지 못했습니다. API 키 설정을 확인해 주세요.")
+        raise ExtractError("AI 서비스 설정(API 키)에 문제가 있어 분석할 수 없어요. 관리자에게 알려 주세요.")  # 개발자는 .env 또는 Secrets의 OPENAI_API_KEY 확인
     return OpenAI(api_key=api_key, timeout=60, max_retries=2)
 
 
@@ -155,7 +155,7 @@ def _ask_model(user_content) -> dict[str, str]:
 
     result = response.output_parsed
     if result is None:
-        raise ExtractError("AI가 정보를 정리하지 못했습니다. 다시 시도해 주세요.")
+        raise ExtractError("AI가 정보를 정리하지 못했어요. 다시 시도해 주세요.")
 
     info = {key: (_clean_value(v) or NOT_STATED) for key, v in result.model_dump().items()}
 
@@ -241,14 +241,14 @@ def extract_info_from_images(title: str, images: list[tuple[str, bytes]], url: s
 
     info = _ask_model(content)
     info["related_links"] = _merge_links(info["related_links"], [], set())
-    _add_note(info, "(참고: 포스터 이미지를 읽어 정리했습니다. 글자를 잘못 읽었을 수 있으니 원문과 확인하세요.)")
+    _add_note(info, "(참고: 포스터 이미지를 읽어 정리했어요. 글자를 잘못 읽었을 수 있으니 원문과 확인하세요.)")
     return info
 
 
 def extract_info(title: str, body: str, url: str = "") -> dict[str, str]:
     """공고 제목과 본문에서 공모전 정보를 추출합니다."""
     if not body or not body.strip():
-        raise ExtractError("분석할 공고 본문이 없습니다.")
+        raise ExtractError("분석할 공고 내용이 없어요.")
 
     truncated = len(body) > MAX_BODY_CHARS
     user_prompt = (
@@ -271,6 +271,6 @@ def extract_info(title: str, body: str, url: str = "") -> dict[str, str]:
     info["related_links"] = _merge_links(info["related_links"], find_urls(body), exclude)
 
     if truncated:
-        _add_note(info, f"(참고: 본문이 길어 앞 {MAX_BODY_CHARS:,}자만 분석했습니다.)")
+        _add_note(info, f"(참고: 본문이 길어 앞 {MAX_BODY_CHARS:,}자만 분석했어요.)")
 
     return info

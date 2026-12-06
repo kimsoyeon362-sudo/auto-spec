@@ -14,7 +14,7 @@
 | 파일 | 역할 |
 |---|---|
 | `app.py` | **웹 버전 (Streamlit) — 배포되는 메인 파일.** UI 작업은 거의 여기서 함 |
-| `fetcher.py` | URL 접속·HTML 가져오기 (브라우저 헤더, 403 재시도, EUC-KR/cp949). **내부 주소 차단**(`_ensure_public_host`, 리다이렉트도 매번 확인). 중간 인증서 빠진 사이트 보완(`_context_with_missing_intermediate`, 검사는 그대로). 포스터 이미지 받기 `fetch_image` |
+| `fetcher.py` | URL 접속·HTML 가져오기 (자바스크립트로 그리는 사이트는 `fetch_rendered_text`로 외부 읽기 서비스 사용) (브라우저 헤더, 403 재시도, EUC-KR/cp949). **내부 주소 차단**(`_ensure_public_host`, 리다이렉트도 매번 확인). 중간 인증서 빠진 사이트 보완(`_context_with_missing_intermediate`, 검사는 그대로). 포스터 이미지 받기 `fetch_image` |
 | `parser.py` | HTML에서 제목·본문 추출. `ParseError` / 이미지로만 된 공고는 `ImageOnlyError`(`.images`) / 자바스크립트로 본문을 나중에 불러오는 사이트(씽굿·티핑)는 안내 문구로 `ParseError` |
 | `extractor.py` | OpenAI `responses.parse` + Pydantic `ContestInfo`로 18개 항목 추출(분야 `category`, 3줄 요약 `summary` 포함). `extract_info_from_images`(포스터), `_fix_contradictions`(AI 답 모순 정리), `NOT_STATED="공고에 미기재"` |
 | `components/local_storage/` | 저장 목록을 방문자 브라우저(localStorage)에 자동 보관하는 작은 컴포넌트 |
@@ -87,9 +87,13 @@ python ui.py                    # 데스크톱 버전 (requirements-desktop.txt 
 - 브라우저 저장소는 처음 읽기 전에는 쓰지 않음(빈 목록으로 덮어쓰기 방지).
 - AI 오답: 필드 설명·`SYSTEM_PROMPT`로 1차, `_fix_contradictions` 규칙으로 2차, 화면 안내(`.ai-note`)로 3차. 새 모순 유형은 규칙 추가.
 - 샘플(`SAMPLE`)은 가상 공고라 실제로 열리는 링크·실제 기관명을 넣지 않음.
-- 사이트별 분석 가능 여부(2026-12-06 확인): 위비티·링커리어·요즘것들·캠퍼스픽·슥삭·슈퍼루키·올콘·씽유·콘테스트코리아 가능 /
-  씽굿·티핑·대티즌·스펙토리·데이콘·해커블·Hola·디자인정글·K-Startup은 주소로 불가('링크 열기 전용' 배지, 공고 글을 붙여 넣으면 가능).
-  라우드소싱은 의뢰형 디자인 마켓이라 일부러 뺌.
+- 사이트별 분석(2026-12-06 확인): 위비티·링커리어·요즘것들·캠퍼스픽·슥삭·슈퍼루키·올콘·씽유·콘테스트코리아·디자인정글은 바로 읽힘 /
+  씽굿·티핑·대티즌·스펙토리·데이콘·해커블·Hola·K-Startup은 공고를 자바스크립트로 나중에 불러옴 → '느릴 수 있음' 배지.
+  이런 페이지는 `parser.ScriptRenderedError`(또는 본문이 비면) → `fetcher.fetch_rendered_text`가 외부 읽기 서비스
+  Jina Reader(`https://r.jina.ai/<주소>`)로 다시 읽음(10초 안팎, 무료 분당 약 20회, `JINA_API_KEY`로 한도 확대 가능).
+  씽굿·데이콘·Hola는 실제로 확인, 나머지는 공고 주소를 못 구해 미확인. 실패하면 "공고 글을 붙여 넣으세요" 안내.
+  내부 주소는 읽기 서비스에도 넘기지 않음. 라우드소싱은 의뢰형 디자인 마켓이라 일부러 뺌.
+- 화면 문구는 모두 '~요' 말투. 방문자에게 보이는 오류는 방문자가 할 수 있는 행동만 안내(키·Secrets 같은 관리자 일은 "관리자에게 알려 주세요").
 - 분야(`category`)는 `extractor.CATEGORIES` 목록 안에서만. AI가 사이트 분류명을 넣으면 `_normalize_category`가 목록으로 옮김.
 - 예시 공고는 시간이 지나면 마감됨 → 가끔 새 공고로 다시 만들기: 열린 IT 공고 주소 몇 개를 `fetch_html → parse_html →
   extract_info`로 분석해 `examples/it_contests.json`에 같은 형식(`example: true`, `source`)으로 저장. AI가 틀린 값은 손으로 고쳐도 됨.

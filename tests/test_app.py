@@ -178,3 +178,43 @@ def test_broken_import_file_does_not_crash(app_with_import_hook):
     assert all(r["id"] for r in saved)
     assert saved[1]["info"]["max_team_members"] == "공고에 미기재"  # 모순 정리 규칙도 적용
     run(at)  # 다시 그려도 오류 없음
+
+
+def test_script_rendered_site_is_read_again_through_reader(monkeypatch):
+    """씽굿처럼 빈 틀만 오는 사이트: 앱이 자동으로 읽기 서비스로 다시 읽어 분석까지 가는지 (인터넷·AI 없이)."""
+    import extractor
+    import fetcher
+
+    shell = ('<html><head><title>씽굿</title><meta name="description" content="대학생 공모전 사이트의 공모전 '
+             '카테고리. 접수중 공모를 분야별로 탐색하고 참가 기회를 놓치지 마세요. 아이디어 디자인 공모 일정 확인">'
+             '</head><body><div id="app"></div></body></html>')
+    seen = {}
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-not-used")
+    monkeypatch.setattr(fetcher, "fetch_html", lambda url: shell)
+    monkeypatch.setattr(fetcher, "fetch_rendered_text",
+                        lambda url: ("읽기 서비스로 읽은 공모전", "접수기간 2026-12-01 ~ 2026-12-20\n참가자격 대학생\n" * 5))
+
+    def fake_extract(title, body, url=""):
+        seen["title"], seen["body"] = title, body
+        info = {k: "공고에 미기재" for k in extractor.ContestInfo.model_fields}
+        info.update(competition_name="읽기 서비스로 읽은 공모전", deadline="2026-12-20")
+        return info
+
+    monkeypatch.setattr(extractor, "extract_info", fake_extract)
+    at = AppTest.from_file(APP, default_timeout=60)
+    at.query_params["url"] = "https://www.thinkcontest.com/thinkgood/user/contest/view.do?contest_pk=1"
+    run(at)
+    assert seen["title"] == "읽기 서비스로 읽은 공모전" and "접수기간" in seen["body"]
+    assert at.session_state["current"]["info"]["competition_name"] == "읽기 서비스로 읽은 공모전"
+
+
+def test_logo_opens_first_screen_and_back():
+    at = AppTest.from_file(APP, default_timeout=60)
+    at.session_state["saved"] = [record("a", "공모전 A")]
+    run(at)
+    assert not any("공모전 공고, 링크 하나로" in m.value for m in at.markdown)  # 저장한 공고가 있으면 보관함
+    run(next(b for b in at.button if b.key == "logobtn_side").click())
+    assert at.session_state["show_home"] is True
+    assert any("공모전 공고, 링크 하나로" in m.value for m in at.markdown)  # 로고 → 첫 화면
+    run(button(at, "내 보관함 보기 (1)").click())
+    assert at.session_state["show_home"] is False

@@ -50,3 +50,8 @@ def test_script_rendered_site_is_reported_instead_of_analyzing_site_description(
 def test_rejects_non_string():
     with pytest.raises(ParseError):
         parse_html(b"<html></html>")
+
+
+def test_script_rendered_error_is_a_parse_error():
+    from parser import ScriptRenderedError
+    assert issubclass(ScriptRenderedError, ParseError)  # 데스크톱·터미널은 ParseError로 그대로 받음

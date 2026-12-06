@@ -13,6 +13,11 @@ class ParseError(Exception):
     """HTML 파싱 중 오류가 발생했을 때 사용합니다."""
 
 
+class ScriptRenderedError(ParseError):
+    """공고 내용을 자바스크립트로 나중에 불러오는 사이트라 HTML에 본문이 없을 때 사용합니다.
+    웹 버전은 이 오류를 받으면 외부 읽기 서비스(fetcher.fetch_rendered_text)로 다시 읽습니다."""
+
+
 class ImageOnlyError(ParseError):
     """공고가 글 대신 포스터 이미지로만 되어 있을 때 사용합니다.
 
@@ -503,8 +508,8 @@ def parse_html(html: str, page_url: str = "") -> tuple[str, str]:
             if isinstance(meta.get("content"), str)
         }
         if body in meta_texts and len(body) < SCRIPT_RENDERED_MAX:
-            raise ParseError(
-                "이 사이트는 공고 내용을 화면을 연 뒤에 따로 불러와서 주소만으로는 읽을 수 없어요. "
+            raise ScriptRenderedError(
+                "이 사이트는 화면을 연 뒤에 공고 내용을 따로 불러와서 읽지 못했어요. "
                 "공고 글을 전체 복사해 입력칸에 붙여 넣거나, 같은 공고를 다른 공모전 사이트 주소로 시도해 주세요."
             )
 
@@ -542,5 +547,5 @@ def parse_html(html: str, page_url: str = "") -> tuple[str, str]:
         raise
     except Exception as exc:
         raise ParseError(
-            f"HTML 파싱 중 오류가 발생했습니다: {type(exc).__name__}: {exc}"
+            f"페이지를 정리하다 오류가 생겼어요 ({type(exc).__name__}). 다른 공고 주소로 시도해 주세요."
         ) from exc

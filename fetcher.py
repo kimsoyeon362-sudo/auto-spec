@@ -303,3 +303,58 @@ def fetch_image(url: str, referer: str = "") -> tuple[str, bytes] | None:
     if len(data) < MIN_IMAGE_BYTES:
         return None
     return mime, bytes(data)
+
+
+# ── 화면을 그린 뒤 글을 불러오는 사이트 (씽굿·데이콘 등) ─────────
+# 이 앱은 자바스크립트를 실행하지 않아 이런 사이트에서는 빈 틀만 받습니다. 그때만 외부 읽기 서비스
+# Jina Reader(r.jina.ai)가 진짜 브라우저로 페이지를 열어 다 그려진 글을 돌려주게 합니다.
+# - 공개 공고 주소만 전달됩니다(내부 주소는 아래에서 먼저 막음). 10초 안팎 걸립니다.
+# - 무료는 분당 약 20회. Secrets/.env에 JINA_API_KEY를 넣으면 한도가 늘어납니다(선택).
+READER_URL = "https://r.jina.ai/"
+READER_TIMEOUT = 45
+MAX_READER_CHARS = 200_000
+_MD_IMAGE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
+_MD_LINK = re.compile(r"\[([^\]]+)\]\((https?://[^)\s]+)\)")
+_MD_SCRIPT_LINK = re.compile(r"\[[^\]]*\]\((?:javascript:[^)]*|#[^)]*)\)\)?")
+
+
+def _clean_reader_text(text: str) -> tuple[str, str]:
+    """읽기 서비스가 돌려준 마크다운에서 (제목, 본문)을 꺼냅니다.
+    이미지 표시는 지우고, [글자](주소) 링크는 '글자: 주소'로 바꿔 접수·첨부 링크를 살립니다."""
+    title = ""
+    match = re.search(r"^Title:\s*(.+)$", text, re.MULTILINE)
+    if match:
+        title = match.group(1).strip()
+    marker = text.find("Markdown Content:")
+    body = text[marker + len("Markdown Content:"):] if marker >= 0 else text
+    body = _MD_IMAGE.sub("", body)
+    body = _MD_SCRIPT_LINK.sub("", body)  # [기타](javascript:void(0)) 같은 메뉴·필터 버튼은 버림
+    body = _MD_LINK.sub(lambda m: f"{m.group(1).strip()}: {m.group(2)}", body)
+    lines = []
+    for line in body.splitlines():
+        line = line.strip().strip("*#>|-").strip()
+        if line and not re.fullmatch(r"[\W_]+", line) and (not lines or lines[-1] != line):
+            lines.append(line)
+    return title, "\n".join(lines)
+
+
+def fetch_rendered_text(url: str) -> tuple[str, str]:
+    """자바스크립트로 그려지는 페이지를 외부 읽기 서비스로 읽어 (제목, 본문)을 돌려줍니다."""
+    import os
+
+    url = normalize_url(url)
+    _ensure_public_host(url)  # 외부 서비스에도 내부 주소는 넘기지 않음
+    headers = {"Accept": "text/plain", "X-Timeout": "30", "User-Agent": "auto-spec"}
+    if os.getenv("JINA_API_KEY"):
+        headers["Authorization"] = f"Bearer {os.getenv('JINA_API_KEY')}"
+    try:
+        response = requests.get(READER_URL + url, headers=headers, timeout=READER_TIMEOUT)
+    except requests.exceptions.Timeout as error:
+        raise RuntimeError("이 사이트는 읽는 데 시간이 너무 오래 걸려요. 공고 글을 복사해 입력칸에 붙여 넣어 주세요.") from error
+    except requests.exceptions.RequestException as error:
+        raise RuntimeError("이 사이트를 읽는 도우미 서비스에 접속하지 못했어요. 공고 글을 복사해 붙여 넣어 주세요.") from error
+    if response.status_code == 429:
+        raise RuntimeError("지금 이 사이트 읽기 요청이 많아요. 1분 뒤 다시 시도하거나 공고 글을 붙여 넣어 주세요.")
+    if response.status_code != 200:
+        raise RuntimeError(f"이 사이트를 읽지 못했어요 (상태 코드 {response.status_code}). 공고 글을 붙여 넣어 주세요.")
+    return _clean_reader_text(response.text[:MAX_READER_CHARS])
