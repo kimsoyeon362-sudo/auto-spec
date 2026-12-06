@@ -113,7 +113,10 @@ def test_calendar_view_shows_deadlines():
     assert "2027년 1월" in page and "달력 공모전" in page and "1월 마감 1개" in page
 
 
-def test_bookmark_link_with_internal_address_is_refused():
+def test_bookmark_link_with_internal_address_is_refused(monkeypatch):
+    # 앱은 주소보다 API 키를 먼저 확인하므로, 키가 없는 GitHub 테스트 환경에서도 주소 차단까지 가도록 가짜 키를 넣음
+    # (내부 주소는 AI를 부르기 전에 막히므로 이 키는 실제로 쓰이지 않음)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-not-used")
     at = AppTest.from_file(APP, default_timeout=60)
     at.query_params["url"] = "공유한 글 http://127.0.0.1/notice"  # 글이 섞여도 주소만 꺼냄
     run(at)
