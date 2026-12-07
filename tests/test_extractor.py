@@ -28,7 +28,7 @@ def test_find_urls_strips_korean_tail_and_punctuation():
 
 def test_extract_info_post_processing(monkeypatch):
     """마감일 형식 검사, 공식 홈페이지 보정, 긴 본문 안내 문구."""
-    monkeypatch.setattr(extractor, "_ask_model", lambda content: fake_answer(
+    monkeypatch.setattr(extractor, "_ask_model", lambda content, body=None: fake_answer(
         deadline=NOT_STATED, related_links=NOT_STATED))
     body = "공식 홈페이지: https://official.example\n" + "가" * (extractor.MAX_BODY_CHARS + 10)
     info = extractor.extract_info("제목", body, "https://source.example/1")
@@ -95,3 +95,50 @@ def test_deadline_from_period_handles_short_and_missing_years():
 def test_bare_domains_found_but_not_emails():
     text = "game.saaskr.com 에 공개 / 문의 contact@saaskr.com / https://a.kr/x"
     assert extractor.find_bare_domains(text) == ["https://game.saaskr.com"]
+
+
+def test_labeled_hosts_are_found_but_not_phrases():
+    f = extractor.find_labeled_hosts
+    assert f("■ 주최 saaskr • 주관 엠제이커넥트 • 협력 루미코딩") == "주최: saaskr / 주관: 엠제이커넥트"
+    assert f("주 최 : 한국콘텐츠진흥원\n주 관 : (주)아이디어랩") == "주최: 한국콘텐츠진흥원 / 주관: (주)아이디어랩"
+    assert f("○ 주최/주관 : 과학기술정보통신부") == "주최: 과학기술정보통신부"
+    for text in ["주최 측과 감독이 평가합니다", "반드시 주최사 홈페이지를 확인", "주최사를 소개해주세요", "주최하는 기관"]:
+        assert f(text) == ""
+
+
+def test_labeled_host_overrides_wrong_ai_answer(monkeypatch):
+    _fake_client(monkeypatch, hosting_organization="루미코딩")
+    info = extractor.extract_info("제목", "■ 주최 saaskr • 주관 엠제이커넥트\n본문", "")
+    assert info["hosting_organization"] == "주최: saaskr / 주관: 엠제이커넥트"
+
+
+def test_unlabeled_ai_host_is_replaced_by_contact(monkeypatch):
+    """본문에 '주최' 표기가 없는데 AI가 적은 주최는 추측이라 버리고 문의처 기관으로 채움 (추정 표시)."""
+    _fake_client(monkeypatch, competition_name="앱 서비스기획 공모전", hosting_organization="주최: 부산지역 대학",
+                 contact_organization="앵커사업단")
+    info = extractor.extract_info("제목", "참가대상: 부산지역 대학\n문의: 앵커사업단 051-000-0000", "")
+    assert info["hosting_organization"] == "(문의처 기준) 앵커사업단"
+
+
+def test_host_filled_from_title_then_contact(monkeypatch):
+    _fake_client(monkeypatch, competition_name="2026 한전KPS 환경사랑 공모전",
+                 organization_in_title="한전KPS", contact_organization="환경팀")
+    info = extractor._ask_model("본문")
+    assert info["hosting_organization"] == "한전KPS"
+    assert "organization_in_title" not in info and "contact_organization" not in info  # 보조 항목은 화면에 안 나감
+
+    _fake_client(monkeypatch, competition_name="제14회 한옥디자인 국제 공모전",
+                 organization_in_title="한옥건축학회", contact_organization="사단법인 한옥건축학회")
+    info = extractor._ask_model("본문")  # 이름에 없는 기관을 '이름 속 기관'이라고 답하면 쓰지 않음
+    assert info["hosting_organization"] == "(문의처 기준) 사단법인 한옥건축학회"
+
+
+def test_host_phrase_with_and_is_not_a_label():
+    assert extractor.find_labeled_hosts("주최 및 심사위원 판단에 따라 제외") == ""
+
+
+def test_host_from_title_rules_and_generic_contact(monkeypatch):
+    _fake_client(monkeypatch, competition_name="2026 제천시장배 전국 e-스포츠 대회")
+    assert extractor.extract_info("t", "본문", "")["hosting_organization"] == "제천시"
+    _fake_client(monkeypatch, competition_name="대만 단편영화 공모전", contact_organization="공모전 주최팀")
+    assert extractor.extract_info("t", "문의: 공모전 주최팀", "")["hosting_organization"] == NOT_STATED

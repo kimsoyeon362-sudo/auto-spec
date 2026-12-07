@@ -68,7 +68,8 @@ def read_answer_box(soup: BeautifulSoup) -> dict[str, str]:
 
 # ---------- 비교 규칙 ----------
 def _norm(text: str) -> str:
-    return re.sub(r"[\s()（）㈜\[\]·,./-]|주식회사|\(주\)", "", text or "").lower()
+    text = re.sub(r"\(주\)|㈜|주식회사|\(재\)|\(사\)|사단법인|재단법인|주최\s*:|주관\s*:|\(문의처 기준\)", "", text or "")
+    return re.sub(r"[\s()（）\[\]·,./:-]", "", text).lower()
 
 
 def money_values(text: str) -> set[int]:
