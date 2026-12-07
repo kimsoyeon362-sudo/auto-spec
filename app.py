@@ -1772,18 +1772,27 @@ EXAMPLES_FILE = Path(__file__).parent / "examples" / "it_contests.json"
 
 
 @st.cache_data
-def _examples_json() -> str:
+def _examples_json(modified: float) -> str:
+    """파일 수정 시각(modified)을 기억 열쇠로 써서, 예시 파일이 바뀌면 다시 읽습니다.
+    (열쇠 없이 기억하면 GitHub에 새 예시를 올려도 배포 서버가 옛 내용을 계속 보여 줬음)"""
     try:
         return EXAMPLES_FILE.read_text(encoding="utf-8")
     except OSError:
         return "[]"
 
 
+def _examples_modified() -> float:
+    try:
+        return EXAMPLES_FILE.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
 def load_examples() -> list[dict]:
     """여러 사이트의 실제 IT 공모전을 이 앱으로 미리 분석해 둔 예시 (examples/it_contests.json).
     공고는 시간이 지나면 마감되므로 가끔 새 공고로 다시 만들어 주세요 (CLAUDE.md 참고)."""
     try:
-        data = json.loads(_examples_json())
+        data = json.loads(_examples_json(_examples_modified()))
     except ValueError:
         return []
     return data if isinstance(data, list) else []
