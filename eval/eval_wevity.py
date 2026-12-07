@@ -1,0 +1,200 @@
+"""AI 추출 정확도 측정 (위비티 공고 기준).
+
+위비티 상세 페이지 위쪽의 정리된 칸(주최/주관, 접수기간, 1등 상금, 홈페이지)을 '정답'으로 두고,
+AI에는 그 칸을 뺀 본문만 넘겨서 같은 값을 찾아내는지 비교합니다.
+(정리된 칸이 없는 다른 사이트·붙여 넣은 글과 같은 조건)
+
+실행:  python eval/eval_wevity.py [공고 수, 기본 15]
+결과:  eval/results/ 에 날짜별 마크다운 보고서 (OpenAI API 요금이 조금 듭니다)
+"""
+import json
+import re
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+from urllib.parse import urlparse
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from bs4 import BeautifulSoup  # noqa: E402
+
+import extractor  # noqa: E402
+import fetcher  # noqa: E402
+import parser as page_parser  # noqa: E402
+
+NOT_STATED = extractor.NOT_STATED
+BASE = "https://www.wevity.com/"
+# 여러 분야에서 고루 뽑기: IT/웹, 기획/아이디어, 과학/공학, 광고/마케팅, 디자인
+CATEGORY_IDS = [20, 1, 21, 2, 4]
+RESULT_DIR = Path(__file__).resolve().parent / "results"
+
+
+# ---------- 공고 모으기 ----------
+def collect_urls(count: int) -> list[str]:
+    per_category = []
+    for cidx in CATEGORY_IDS:
+        html = fetcher.fetch_html(f"{BASE}?c=find&s=1&gub=1&cidx={cidx}")
+        soup = BeautifulSoup(html, "html.parser")
+        hrefs = list(dict.fromkeys(a["href"] for a in soup.select("a[href*='gbn=view']")))
+        per_category.append([BASE + h.lstrip("/") for h in hrefs])
+    urls, seen = [], set()
+    while len(urls) < count and any(per_category):  # 분야를 번갈아 가며 한 개씩
+        for bucket in per_category:
+            if bucket and len(urls) < count:
+                url = bucket.pop(0)
+                key = re.search(r"ix=(\d+)", url).group(1)
+                if key not in seen:
+                    seen.add(key)
+                    urls.append(url)
+    return urls
+
+
+def read_answer_box(soup: BeautifulSoup) -> dict[str, str]:
+    box = soup.select_one(".cd-info-list")
+    answer = {}
+    for li in box.select("li") if box else []:
+        tit = li.select_one(".tit")
+        if not tit:
+            continue
+        label = tit.get_text(strip=True)
+        tit.extract()
+        dday = li.select_one(".cil-dday")
+        if dday:
+            dday.extract()
+        answer[label] = li.get_text(" ", strip=True)
+    return answer
+
+
+# ---------- 비교 규칙 ----------
+def _norm(text: str) -> str:
+    return re.sub(r"[\s()（）㈜\[\]·,./-]|주식회사|\(주\)", "", text or "").lower()
+
+
+def money_values(text: str) -> set[int]:
+    """'150만원', '1,500,000원', '1억 2천만원', '300만 원' → 원 단위 숫자들."""
+    units = {"억": 100_000_000, "천만": 10_000_000, "백만": 1_000_000, "만": 10_000, "천": 1_000, "": 1}
+    values = set()
+    text = (text or "").replace(",", "")
+    # '1억 5천만원'처럼 단위가 이어진 덩어리를 통째로 잡아 더함
+    for chunk in re.finditer(r"(?:\d+(?:\.\d+)?\s*(?:억|천만|백만|만|천)?\s*)+원", text):
+        total = sum(float(num) * units[unit]
+                    for num, unit in re.findall(r"(\d+(?:\.\d+)?)\s*(억|천만|백만|만|천)?", chunk.group()))
+        if total:
+            values.add(int(total))
+    return values
+
+
+def check_host(answer: str, ai: str) -> bool | None:
+    if not answer:
+        return None
+    parts = [p for p in re.split(r"[,/·|]", answer) if _norm(p)]
+    ai_n = _norm(ai)
+    return any(_norm(p) in ai_n or ai_n in _norm(p) for p in parts) if ai != NOT_STATED else False
+
+
+def check_deadline(answer: str, ai: str) -> bool | None:
+    dates = re.findall(r"\d{4}-\d{2}-\d{2}", answer or "")
+    return (ai == dates[-1]) if dates else None
+
+
+def check_prize(answer: str, ai: str) -> bool | None:
+    want = money_values(answer)
+    if not want:
+        return None
+    return bool(want & money_values(ai))
+
+
+def check_homepage(answer: str, ai_home: str, ai_links: str) -> bool | None:
+    urls = extractor.find_urls(answer or "")
+    if not urls:
+        return None
+    host = urlparse(urls[0]).netloc.lower().removeprefix("www.")
+    if not host or "wevity" in host:
+        return None
+    return host in (ai_home + "\n" + ai_links).lower()
+
+
+# ---------- 실행 ----------
+def evaluate(url: str) -> dict:
+    html = fetcher.fetch_html(url)
+    soup = BeautifulSoup(html, "html.parser")
+    answer = read_answer_box(soup)
+    box = soup.select_one(".cd-info-list")
+    if box:
+        box.decompose()  # 정답 칸을 지우고 본문만 AI에 전달
+    title, body = page_parser.parse_html(str(soup), url)[:2]
+    started = time.time()
+    info = extractor.extract_info(title, body, url)
+    seconds = time.time() - started
+    checks = {
+        "주최": check_host(answer.get("주최/주관", ""), info["hosting_organization"]),
+        "마감일": check_deadline(answer.get("접수기간", ""), info["deadline"]),
+        "1등 상금": check_prize(answer.get("1등 상금", ""), info["prize_details"]),
+        "홈페이지": check_homepage(answer.get("홈페이지", ""), info["official_homepage"], info["related_links"]),
+    }
+    # 정답 값이 본문에 아예 없으면 AI가 맞힐 수 없으므로 따로 표시
+    in_body = {
+        "주최": bool(answer.get("주최/주관")) and any(_norm(p) in _norm(body) for p in re.split(r"[,/·]", answer["주최/주관"]) if _norm(p)),
+        "마감일": bool(re.findall(r"\d{4}-\d{2}-\d{2}", answer.get("접수기간", ""))),
+        "1등 상금": bool(money_values(answer.get("1등 상금", "")) & money_values(body)),
+        # 이메일 주소(@도메인)에만 나온 경우는 홈페이지가 본문에 있는 것으로 치지 않음
+        "홈페이지": any(re.search(r"(?<![@\w.])" + re.escape(urlparse(u).netloc.lower().removeprefix("www.")), body.lower())
+                     for u in extractor.find_urls(answer.get("홈페이지", "")) if urlparse(u).netloc),
+    }
+    return {"url": url, "title": title, "answer": answer, "info": info, "checks": checks,
+            "in_body": in_body, "seconds": round(seconds, 1)}
+
+
+def main() -> None:
+    count = int(sys.argv[1]) if len(sys.argv) > 1 else 15
+    urls = collect_urls(count)
+    results = []
+    for i, url in enumerate(urls, 1):
+        try:
+            results.append(evaluate(url))
+            r = results[-1]
+            print(f"[{i}/{len(urls)}] {r['title'][:40]} {r['checks']}", flush=True)
+        except Exception as error:  # 한 공고가 실패해도 나머지는 계속
+            print(f"[{i}/{len(urls)}] 실패 {url}: {type(error).__name__} {error}", flush=True)
+
+    RESULT_DIR.mkdir(exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M")
+    (RESULT_DIR / f"{stamp}.json").write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    lines = [f"# AI 추출 정확도 ({stamp}, 공고 {len(results)}개)", "",
+             "| 항목 | 맞음 | 비교 가능 | 정확도 | 본문에 정답이 있었던 경우 정확도 |", "|---|---|---|---|---|"]
+    total_ok = total_n = 0
+    for field in ["주최", "마감일", "1등 상금", "홈페이지"]:
+        rows = [r for r in results if r["checks"][field] is not None]
+        ok = sum(r["checks"][field] for r in rows)
+        fair = [r for r in rows if r["in_body"][field]]
+        fair_ok = sum(r["checks"][field] for r in fair)
+        total_ok, total_n = total_ok + ok, total_n + len(rows)
+        pct = f"{ok / len(rows):.0%}" if rows else "-"
+        fair_pct = f"{fair_ok}/{len(fair)} ({fair_ok / len(fair):.0%})" if fair else "-"
+        lines.append(f"| {field} | {ok} | {len(rows)} | {pct} | {fair_pct} |")
+    # 틀린 것 중 '미기재'(모름)와 '다른 값'(잘못 채움)을 나눠 셈 — 잘못 채운 값이 더 위험
+    field_key = {"주최": "hosting_organization", "마감일": "deadline", "1등 상금": "prize_details", "홈페이지": "official_homepage"}
+    wrong = [(r, f) for r in results for f, ok in r["checks"].items() if ok is False]
+    filled_wrong = sum(1 for r, f in wrong if r["info"][field_key[f]] != NOT_STATED)
+    lines += ["", f"**전체 {total_ok}/{total_n} ({total_ok / max(total_n, 1):.0%})**",
+              f"틀린 {len(wrong)}개 중 미기재로 둔 것 {len(wrong) - filled_wrong}개, 다른 값을 적은 것 {filled_wrong}개", "",
+              "## 틀린 항목", ""]
+    keys = {"주최": ("주최/주관", "hosting_organization"), "마감일": ("접수기간", "deadline"),
+            "1등 상금": ("1등 상금", "prize_details"), "홈페이지": ("홈페이지", "official_homepage")}
+    for r in results:
+        for field, ok in r["checks"].items():
+            if ok is False:
+                a_key, i_key = keys[field]
+                ai_value = r["info"][i_key].replace("\n", " / ")[:150]
+                lines.append(f"- **{r['title'][:45]}** · {field} (본문에 정답 {'있음' if r['in_body'][field] else '없음'})  \n"
+                             f"  정답: `{r['answer'].get(a_key, '')}` → AI: `{ai_value}`")
+    report = RESULT_DIR / f"{stamp}.md"
+    report.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print("\n".join(lines[:11]))
+    print(f"\n보고서: {report}")
+
+
+if __name__ == "__main__":
+    main()

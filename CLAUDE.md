@@ -43,7 +43,15 @@ pip install -r requirements-dev.txt
 streamlit run app.py            # http://localhost:8501 (8501이 쓰이고 있으면 --server.port 8502)
 python -m pytest                # 테스트 (약 1분, 요금 0원)
 python ui.py                    # 데스크톱 버전 (requirements-desktop.txt 필요)
+python eval/eval_wevity.py 15   # AI 정확도 측정 (실제 API 호출, 몇 분·요금 조금)
 ```
+
+- **정확도 측정** (`eval/eval_wevity.py`): 위비티 공고의 정리 칸(주최/접수기간/1등 상금/홈페이지)을 정답으로 두고,
+  그 칸을 지운 본문만 AI에 넣어 비교. 결과는 `eval/results/*.md` (json은 gitignore).
+  2026-12-07: 개선 전 62% → 개선 후 69% (마감일 87→100%, 1등 상금 91→100%, 본문에 있는 홈페이지 50→100%).
+  주최는 실행마다 55~80%로 흔들림. 틀린 것 대부분은 정답이 본문에 없거나 AI가 '미기재'로 둔 경우.
+- 추출 뒷정리 규칙(extractor.py): '미기재' 표현 통일(`_unify_not_stated`), 접수 기간에서 마감일 계산(`period_dates`,
+  '26·연도 생략·해 넘김 처리), 시작일을 마감일로 적으면 바로잡기, http 없는 주소(`find_bare_domains`)도 관련 링크에 추가.
 
 - Python 3.10 이상 필수. Streamlit Cloud는 Python 3.12.
 - `.env`가 있으면 그 키를 우선 씀(`load_dotenv(override=True)`). Windows 환경 변수에 옛 `OPENAI_API_KEY`가 남아 있어도 무시됨.

@@ -14,3 +14,4 @@ _test_app_copy.py
 
 # SQLite 데이터베이스 (방문자 저장 목록, 개인 데이터)
 data/
+eval/results/*.json
