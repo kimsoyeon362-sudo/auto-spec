@@ -1961,10 +1961,21 @@ def sync_browser_storage() -> None:
         new, _ = merge_imported(backup)
         if new and not db_records:
             restored_from = "브라우저 백업"
+    added = add_new_examples_if_opted_in()
     if ss.saved and not ss.status[0]:
-        set_status(f"저장해 둔 공고 {len(ss.saved)}개를 불러왔어요 ({restored_from}).")
+        note = f" 새 예시 공고 {added}개도 더했어요." if added else ""
+        set_status(f"저장해 둔 공고 {len(ss.saved)}개를 불러왔어요 ({restored_from}).{note}")
     save_to_database()  # 백업에서 되살린 내용을 데이터베이스에도 반영
     st.rerun()
+
+
+def add_new_examples_if_opted_in() -> int:
+    """예시를 넣어 둔 사람에게는 새로 생긴 예시를 자동으로 더합니다(예: 6개 → 10개).
+    '예시 지우기'로 예시를 모두 지운 사람(예시가 하나도 없음)에게는 다시 넣지 않습니다."""
+    if not any(r.get("example") for r in ss.saved):
+        return 0
+    new, _ = merge_imported(missing_examples())
+    return len(new)
 
 
 def scroll_to_top_once() -> None:

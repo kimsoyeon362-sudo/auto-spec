@@ -316,3 +316,24 @@ def test_only_new_examples_are_offered_when_some_are_already_added():
     assert more.label == f"예시 공고 {len(examples) - 6}개 더 넣기"
     run(more.click())
     assert len(at.session_state["saved"]) == len(examples)          # 겹치지 않고 전부
+
+
+def test_visitor_with_old_six_examples_gets_all_examples_on_next_visit(monkeypatch, tmp_path):
+    import json as _json
+    monkeypatch.setenv("AUTO_SPEC_DB", str(tmp_path / "ex.db"))
+    examples = _json.loads((ROOT / "examples" / "it_contests.json").read_text(encoding="utf-8"))
+    mine = record("m", "내가 직접 저장한 공모전")
+    _fake_browser(monkeypatch, "66666666-aaaa-4bbb-8ccc-000000000006", [mine] + examples[:6])
+    at = run(AppTest.from_file(APP, default_timeout=60))
+    run(at)
+    saved = at.session_state["saved"]
+    assert sum(1 for r in saved if r.get("example")) == len(examples)   # 6개 → 전부(10개)
+    assert any(r["id"] == "m" for r in saved)                           # 내 공고는 그대로
+
+
+def test_visitor_who_cleared_examples_does_not_get_them_back(monkeypatch, tmp_path):
+    monkeypatch.setenv("AUTO_SPEC_DB", str(tmp_path / "ex2.db"))
+    _fake_browser(monkeypatch, "77777777-aaaa-4bbb-8ccc-000000000007", [record("m", "내 공모전")])
+    at = run(AppTest.from_file(APP, default_timeout=60))
+    run(at)
+    assert not any(r.get("example") for r in at.session_state["saved"])
