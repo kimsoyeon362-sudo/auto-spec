@@ -31,7 +31,10 @@ import streamlit.components.v1 as components
 APP_NAME = "공모전 공고 정리기"
 KST = ZoneInfo("Asia/Seoul")  # 서버 시간이 UTC라서 D-day는 한국 날짜로 계산
 
-st.set_page_config(page_title=f"auto-spec · {APP_NAME}", page_icon="📋", layout="wide")
+# 탭 아이콘(파비콘) = 로고 마크. assets/make_favicon.py로 만든 그림 (로고를 바꾸면 그 파일도 다시 실행)
+FAVICON = Path(__file__).parent / "assets" / "favicon.png"
+st.set_page_config(page_title=f"auto-spec · {APP_NAME}", page_icon=str(FAVICON) if FAVICON.exists() else "📋",
+                   layout="wide")
 
 
 # ── API 키 준비 ───────────────────────────────────────────
