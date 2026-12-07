@@ -1205,9 +1205,11 @@ def render_files() -> None:
     render_transfer()
     st.markdown('<div class="small" style="font-weight:600;margin-top:0.8rem">파일로 보관하기</div>',
                 unsafe_allow_html=True)
-    if load_examples() and not any(r.get("example") for r in ss.saved):
-        if st.button(f"IT 공모전 예시 {len(load_examples())}개 넣기", width="stretch", key="add_examples"):
-            new, _ = merge_imported(load_examples())
+    missing = missing_examples()
+    if missing:
+        more = "더 " if any(r.get("example") for r in ss.saved) else ""
+        if st.button(f"IT 공모전 예시 {len(missing)}개 {more}넣기", width="stretch", key="add_examples"):
+            new, _ = merge_imported(missing)
             set_status(f"실제 IT 공모전 예시 {len(new)}개를 보관함에 넣었어요.")
             open_record(None)
             st.rerun()
@@ -1787,6 +1789,13 @@ def load_examples() -> list[dict]:
     return data if isinstance(data, list) else []
 
 
+def missing_examples() -> list[dict]:
+    """아직 보관함에 없는 예시 공고 (같은 주소나 같은 번호가 있으면 이미 있는 것으로 봄)."""
+    have_urls = {r.get("url") for r in ss.saved if r.get("url")}
+    have_ids = {r.get("id") for r in ss.saved}
+    return [e for e in load_examples() if e.get("url") not in have_urls and e.get("id") not in have_ids]
+
+
 def clear_examples() -> None:
     before = len(ss.saved)
     ss.saved = [r for r in ss.saved if not r.get("example")]
@@ -1811,15 +1820,16 @@ def render_welcome() -> None:
         unsafe_allow_html=True,
     )
     has_examples = any(r.get("example") for r in ss.saved)
+    missing = missing_examples()  # 예시를 일부만 넣었으면(예: 예전 6개) 새로 생긴 것만 더 넣기
     # 보이는 버튼만 왼쪽부터 차례로 (안 보이는 버튼 자리가 빈칸으로 남지 않게)
     slots = iter(st.columns([1.6, 1.4, 1.4, 1]))
-    left = next(slots) if not has_examples else None
+    left = next(slots) if missing else None
     right = next(slots)
     back = next(slots)
-    if left is not None and left.button(f"예시 공고 {len(load_examples())}개 넣어 보기", type="primary",
-                                        width="stretch", disabled=not load_examples()):
+    label = f"예시 공고 {len(missing)}개 더 넣기" if has_examples else f"예시 공고 {len(missing)}개 넣어 보기"
+    if left is not None and left.button(label, type="primary", width="stretch"):
         ss.show_home = False
-        new, _ = merge_imported(load_examples())
+        new, _ = merge_imported(missing)
         set_status(f"실제 IT 공모전 예시 {len(new)}개를 보관함에 넣었어요. 필요 없으면 '예시 지우기'를 누르세요.")
         st.rerun()
     if right.button("가상 샘플 1개 보기", width="stretch"):

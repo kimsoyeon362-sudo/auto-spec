@@ -79,7 +79,7 @@ def test_examples_load_and_can_be_cleared():
     load = next(b for b in at.button if b.label.startswith("예시 공고"))
     run(load.click())
     saved = at.session_state["saved"]
-    assert len(saved) >= 5 and all(r.get("example") for r in saved)
+    assert len(saved) >= 10 and all(r.get("example") for r in saved)
     assert len({r["source"] for r in saved}) >= 2  # 여러 사이트에서 가져옴
     page = " ".join(m.value for m in at.markdown)
     assert "예시 · " in page
@@ -90,7 +90,7 @@ def test_examples_load_and_can_be_cleared():
 def test_example_file_is_valid():
     import json
     data = json.loads((ROOT / "examples" / "it_contests.json").read_text(encoding="utf-8"))
-    assert len(data) >= 5
+    assert len(data) >= 10
     for r in data:
         assert r["url"].startswith("https://") and r["example"] is True
         assert r["info"]["competition_name"] and r["info"]["deadline"]
@@ -303,3 +303,16 @@ def test_wrong_password_is_limited(monkeypatch, tmp_path):
     at.text_input(key="login_pw").input("password-123")                 # 맞는 비밀번호도 이번 접속에선 막힘
     run(next(b for b in at.button if b.label == "로그인").click())
     assert at.session_state["user"] is None
+
+
+def test_only_new_examples_are_offered_when_some_are_already_added():
+    import json as _json
+    examples = _json.loads((ROOT / "examples" / "it_contests.json").read_text(encoding="utf-8"))
+    at = AppTest.from_file(APP, default_timeout=60)
+    at.session_state["saved"] = [dict(e) for e in examples[:6]]   # 예전에 6개만 넣어 둔 사람
+    at.session_state["show_home"] = True
+    run(at)
+    more = next(b for b in at.button if "더 넣기" in b.label)
+    assert more.label == f"예시 공고 {len(examples) - 6}개 더 넣기"
+    run(more.click())
+    assert len(at.session_state["saved"]) == len(examples)          # 겹치지 않고 전부
