@@ -1,6 +1,9 @@
-"""저장한 공고를 SQLite 데이터베이스에 보관합니다.
+"""저장한 공고와 계정을 SQLite 데이터베이스에 보관합니다.
 
-- 파일: data/auto_spec.db (환경 변수 AUTO_SPEC_DB로 바꿀 수 있음). .gitignore에 들어 있어 GitHub에 올라가지 않습니다.
+- 저장 위치 두 가지 (같은 SQLite 문법·같은 테이블):
+  1) Turso(SQLite 클라우드): 환경 변수 TURSO_DATABASE_URL과 TURSO_AUTH_TOKEN이 있으면 사용.
+     서버 밖에 있어서 Streamlit Cloud가 다시 시작돼도 계정·공고가 남습니다(배포용).
+  2) 로컬 SQLite 파일: 위 값이 없으면 data/auto_spec.db (AUTO_SPEC_DB로 변경 가능, .gitignore). 개발·테스트용.
 - 방문자(브라우저)마다 무작위 식별 번호(user_id)를 두고, 그 번호별로 따로 저장합니다.
   웹사이트는 여러 사람이 파일 하나를 함께 쓰므로, 서로의 목록이 섞이지 않게 하기 위해서입니다.
 - Streamlit Cloud는 서버가 다시 시작되면 파일이 지워집니다. 그래서 app.py는 브라우저에도 백업을 두고,
@@ -20,7 +23,7 @@ import re
 import secrets
 import sqlite3
 import threading
-from contextlib import closing
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -64,13 +67,59 @@ def db_path() -> Path:
     return Path(os.getenv("AUTO_SPEC_DB") or DEFAULT_DB)
 
 
-def _connect() -> sqlite3.Connection:
-    path = db_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path, timeout=10)
-    conn.execute("PRAGMA journal_mode=WAL")  # 읽는 사람과 쓰는 사람이 서로 기다리지 않게
-    conn.executescript(SCHEMA)
+def _turso_settings() -> tuple[str, str] | None:
+    url, token = os.getenv("TURSO_DATABASE_URL", "").strip(), os.getenv("TURSO_AUTH_TOKEN", "").strip()
+    return (url, token) if url and token else None
+
+
+def is_persistent() -> bool:
+    """서버가 다시 시작돼도 남는 저장소(Turso)를 쓰는지. 아니면 화면에 '시범 운영' 안내를 띄움."""
+    return _turso_settings() is not None
+
+
+def backend_name() -> str:
+    return "Turso (SQLite 클라우드)" if is_persistent() else "SQLite 파일"
+
+
+_schema_ready: set[str] = set()  # 테이블 만들기는 저장소마다 한 번만 (원격은 왕복 시간이 들어서)
+
+
+def _connect():
+    turso = _turso_settings()
+    if turso:
+        import libsql  # Turso 공식 Python 라이브러리 (sqlite3와 같은 사용법)
+        conn = libsql.connect(database=turso[0], auth_token=turso[1])
+        target = turso[0]
+    else:
+        path = db_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(path, timeout=10)
+        conn.execute("PRAGMA journal_mode=WAL")  # 읽는 사람과 쓰는 사람이 서로 기다리지 않게
+        target = str(path)
+    if target not in _schema_ready:
+        for statement in SCHEMA.split(";"):
+            if statement.strip():
+                conn.execute(statement)
+        conn.commit()
+        _schema_ready.add(target)
     return conn
+
+
+@contextmanager
+def _db():
+    """연결을 열고, 끝나면 저장(commit)·닫기. 중간에 오류가 나면 되돌림(rollback)."""
+    conn = _connect()
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        raise
+    finally:
+        conn.close()
 
 
 def valid_user_id(user_id: str | None) -> bool:
@@ -81,7 +130,7 @@ def load_records(user_id: str) -> list[dict]:
     """한 방문자가 저장한 공고를 저장 순서대로 돌려줍니다."""
     if not valid_user_id(user_id):
         return []
-    with _lock, closing(_connect()) as conn:
+    with _lock, _db() as conn:
         rows = conn.execute(
             "SELECT id, url, title, saved_at, status, example, source, info "
             "FROM records WHERE user_id = ? ORDER BY position",
@@ -113,7 +162,7 @@ def replace_records(user_id: str, records: list[dict]) -> None:
         for position, r in enumerate(records)
         if r.get("id")
     ]
-    with _lock, closing(_connect()) as conn, conn:
+    with _lock, _db() as conn:
         conn.execute("DELETE FROM records WHERE user_id = ?", (user_id,))
         conn.executemany(
             "INSERT OR REPLACE INTO records "
@@ -126,7 +175,7 @@ def replace_records(user_id: str, records: list[dict]) -> None:
 def count_records(user_id: str) -> int:
     if not valid_user_id(user_id):
         return 0
-    with _lock, closing(_connect()) as conn:
+    with _lock, _db() as conn:
         return conn.execute("SELECT COUNT(*) FROM records WHERE user_id = ?", (user_id,)).fetchone()[0]
 
 
@@ -162,16 +211,18 @@ def create_account(username: str, password: str) -> None:
     _check_new_password(password)
     salt = secrets.token_bytes(16)
     try:
-        with _lock, closing(_connect()) as conn, conn:
+        with _lock, _db() as conn:
             conn.execute("INSERT INTO accounts (username, pw_hash, salt, created_at) VALUES (?, ?, ?, ?)",
                          (username, _hash_password(password, salt), salt.hex(), _now().isoformat(timespec="seconds")))
-    except sqlite3.IntegrityError as error:
+    except (sqlite3.IntegrityError, ValueError) as error:  # Turso(libsql)는 ValueError로 알림
+        if "UNIQUE" not in str(error).upper():
+            raise
         raise AccountError("이미 있는 아이디예요. 다른 아이디를 써 주세요.") from error
 
 
 def verify_login(username: str, password: str) -> bool:
     username = (username or "").strip().lower()
-    with _lock, closing(_connect()) as conn:
+    with _lock, _db() as conn:
         row = conn.execute("SELECT pw_hash, salt FROM accounts WHERE username = ?", (username,)).fetchone()
     if not row:
         _hash_password(password or "", b"0" * 16)  # 없는 아이디도 시간이 비슷하게 걸리도록
@@ -184,21 +235,21 @@ def change_password(username: str, old_password: str, new_password: str) -> None
         raise AccountError("현재 비밀번호가 맞지 않아요.")
     _check_new_password(new_password)
     salt = secrets.token_bytes(16)
-    with _lock, closing(_connect()) as conn, conn:
+    with _lock, _db() as conn:
         conn.execute("UPDATE accounts SET pw_hash = ?, salt = ? WHERE username = ?",
                      (_hash_password(new_password, salt), salt.hex(), username))
         conn.execute("DELETE FROM sessions WHERE username = ?", (username,))  # 다른 기기 로그인도 모두 끊음
 
 
 def account_info(username: str) -> dict | None:
-    with _lock, closing(_connect()) as conn:
+    with _lock, _db() as conn:
         row = conn.execute("SELECT username, created_at FROM accounts WHERE username = ?", (username,)).fetchone()
     return {"username": row[0], "created_at": row[1]} if row else None
 
 
 def delete_account(username: str) -> None:
     """계정과 그 계정의 공고 목록, 로그인 기록을 모두 지웁니다."""
-    with _lock, closing(_connect()) as conn, conn:
+    with _lock, _db() as conn:
         conn.execute("DELETE FROM sessions WHERE username = ?", (username,))
         conn.execute("DELETE FROM records WHERE user_id = ?", (account_owner(username),))
         conn.execute("DELETE FROM accounts WHERE username = ?", (username,))
@@ -212,7 +263,7 @@ def _token_hash(token: str) -> str:
 def create_session(username: str) -> str:
     token = secrets.token_urlsafe(32)
     expires = (_now() + timedelta(days=SESSION_DAYS)).isoformat(timespec="seconds")
-    with _lock, closing(_connect()) as conn, conn:
+    with _lock, _db() as conn:
         conn.execute("DELETE FROM sessions WHERE expires_at < ?", (_now().isoformat(timespec="seconds"),))
         conn.execute("INSERT INTO sessions (token_hash, username, expires_at) VALUES (?, ?, ?)",
                      (_token_hash(token), username, expires))
@@ -222,7 +273,7 @@ def create_session(username: str) -> str:
 def user_from_session(token: str | None) -> str | None:
     if not token or len(token) > 200:
         return None
-    with _lock, closing(_connect()) as conn:
+    with _lock, _db() as conn:
         row = conn.execute("SELECT username, expires_at FROM sessions WHERE token_hash = ?",
                            (_token_hash(token),)).fetchone()
     if not row or row[1] < _now().isoformat(timespec="seconds"):
@@ -232,5 +283,5 @@ def user_from_session(token: str | None) -> str | None:
 
 def end_session(token: str | None) -> None:
     if token:
-        with _lock, closing(_connect()) as conn, conn:
+        with _lock, _db() as conn:
             conn.execute("DELETE FROM sessions WHERE token_hash = ?", (_token_hash(token),))

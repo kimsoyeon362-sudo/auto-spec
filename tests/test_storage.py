@@ -10,6 +10,8 @@ BOB = "22222222-aaaa-4bbb-8ccc-000000000002"
 @pytest.fixture(autouse=True)
 def temp_db(tmp_path, monkeypatch):
     monkeypatch.setenv("AUTO_SPEC_DB", str(tmp_path / "test.db"))
+    monkeypatch.delenv("TURSO_DATABASE_URL", raising=False)  # 내 PC 설정과 상관없이 파일 저장으로 시험
+    monkeypatch.delenv("TURSO_AUTH_TOKEN", raising=False)
 
 
 def record(i, name, **extra):
@@ -103,3 +105,20 @@ def test_delete_account_removes_records_and_sessions():
     assert storage.load_records(owner) == []
     assert storage.user_from_session(token) is None
     assert not storage.verify_login("leaver", "password-123")
+
+
+def test_turso_path_uses_libsql(tmp_path, monkeypatch):
+    """Turso 설정이 있으면 libsql로 연결 — 실제 서버 대신 로컬 파일로 같은 코드 경로를 시험."""
+    pytest.importorskip("libsql")
+    monkeypatch.setattr(storage, "_turso_settings", lambda: (str(tmp_path / "turso.db"), "test-token"))
+    assert storage.is_persistent() and "Turso" in storage.backend_name()
+    storage.replace_records(ALICE, [record("a", "A"), record("b", "B")])
+    assert [r["id"] for r in storage.load_records(ALICE)] == ["a", "b"]
+    storage.create_account("tursouser", "password-123")
+    with pytest.raises(storage.AccountError):
+        storage.create_account("tursouser", "password-456")   # libsql은 중복을 ValueError로 알려 줌
+    assert storage.verify_login("tursouser", "password-123")
+
+
+def test_without_turso_is_not_persistent():
+    assert not storage.is_persistent() and storage.backend_name() == "SQLite 파일"

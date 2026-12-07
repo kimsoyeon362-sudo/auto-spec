@@ -67,7 +67,7 @@ python ui.py                    # 데스크톱 버전 (requirements-desktop.txt 
 
 ## 저장 구조 (SQLite + 브라우저 백업)
 
-- 주 저장소는 **SQLite** (`storage.py`, 기본 `data/auto_spec.db`, 환경 변수 `AUTO_SPEC_DB`로 변경). `data/`는 `.gitignore`.
+- 주 저장소는 **SQLite**. Secrets/환경 변수에 `TURSO_DATABASE_URL`·`TURSO_AUTH_TOKEN`이 있으면 **Turso(SQLite 클라우드, `libsql` 패키지)**에, 없으면 파일(`data/auto_spec.db`, `AUTO_SPEC_DB`로 변경)에 저장. `storage.is_persistent()`/`backend_name()`으로 확인. `data/`는 `.gitignore`.
 - 웹은 여러 방문자가 파일 하나를 같이 쓰므로, 브라우저마다 무작위 uid(localStorage `auto-spec:uid`)를 만들어 방문자별로 저장.
 - 저장 흐름: 목록이 바뀔 때마다 `save_to_database()`가 그 방문자의 목록을 한 번의 거래로 통째로 교체(`replace_records`).
 - **Streamlit Cloud는 서버가 다시 시작·재배포되면 파일이 지워짐** → 같은 목록을 브라우저(localStorage `auto-spec:saved`)에도
@@ -83,7 +83,7 @@ python ui.py                    # 데스크톱 버전 (requirements-desktop.txt 
 - 화면: 사이드바 위 `render_profile`(로그인 / 내 계정), `render_login_page`(로그인·회원가입 탭),
   `render_account_page`(통계, 비밀번호 변경, 파일 받기, 로그아웃, 계정 삭제). `ss.page`가 "login"/"account".
 - 이번 접속에서 로그인 5번 틀리면 더 시도 못 함(`MAX_LOGIN_FAILS`).
-- **주의: Streamlit Cloud는 재시작하면 SQLite가 지워져 계정도 초기화됨** → 가입·계정 화면에 "시범 운영" 안내를 띄움.
+- 파일 SQLite만 쓰면 Streamlit Cloud 재시작 시 계정이 지워짐 → 그때만(`not storage.is_persistent()`) 가입·계정 화면에 "시범 운영" 안내를 띄움. Turso를 연결하면 안내가 사라짐.
   계정을 오래 유지하려면 외부 DB 연결이 필요(남은 일).
 
 ## 디자인 규칙
@@ -135,7 +135,7 @@ python ui.py                    # 데스크톱 버전 (requirements-desktop.txt 
 
 - [ ] Streamlit Cloud Secrets의 `OPENAI_API_KEY`를 새 키로 바꾸기(2026-12-06 로컬 키 교체함), `APP_PASSWORD` 여부 결정
 - [ ] 휴대폰 실제 기기에서 붙여넣기 버튼 확인 (에뮬레이션으로만 확인함. 첫 사용 때 '붙여넣기 허용'을 물을 수 있음)
-- [ ] 계정·목록을 서버 재시작 뒤에도 유지하려면 외부 DB(Supabase 등) 연결 — 지금은 SQLite라 Cloud 재시작 시 초기화(목록은 브라우저 백업으로 복구)
+- [x] 계정·목록을 서버 재시작 뒤에도 유지 — Turso 연결 코드 완료 (Streamlit Secrets에 TURSO 주소·토큰을 넣어야 실제 적용)
 - [ ] 공모전 사이트 목록을 앱 안으로 가져오기(사이트별 이용약관·robots.txt 확인 후) — 아이디어 단계
 - [ ] 채용·대외활동 공고까지 확장 (현재 스키마 `ContestInfo`는 공모전 전용)
 - [ ] 다크 모드 (지금은 라이트만)

@@ -42,7 +42,8 @@ st.set_page_config(page_title=f"auto-spec · {APP_NAME}", page_icon=str(FAVICON)
 # (extractor.py는 os.getenv로 읽기 때문에 수정 없이 그대로 동작)
 def load_secrets_to_env() -> None:
     try:
-        for key in ("OPENAI_API_KEY", "OPENAI_MODEL", "ANALYSIS_LIMIT_PER_HOUR"):
+        for key in ("OPENAI_API_KEY", "OPENAI_MODEL", "ANALYSIS_LIMIT_PER_HOUR",
+                    "TURSO_DATABASE_URL", "TURSO_AUTH_TOKEN", "JINA_API_KEY", "APP_URL"):
             if key in st.secrets and not os.getenv(key):
                 os.environ[key] = str(st.secrets[key])
     except FileNotFoundError:  # 로컬에서 secrets.toml 없이 .env만 쓰는 경우
@@ -1346,7 +1347,8 @@ def render_login_page() -> None:
                 else:
                     log_in(new_id.strip().lower())
                     st.rerun()
-        st.markdown(f'<div class="pilot-note">{esc(PILOT_NOTE)}</div>', unsafe_allow_html=True)
+        if not storage.is_persistent():  # Turso를 쓰면 서버가 재시작돼도 계정이 남아서 안내 불필요
+            st.markdown(f'<div class="pilot-note">{esc(PILOT_NOTE)}</div>', unsafe_allow_html=True)
 
 
 @st.dialog("계정 삭제")
@@ -1414,7 +1416,8 @@ def render_account_page() -> None:
         with del_col, st.container(key="danger"):
             if st.button("계정 삭제", width="stretch"):
                 confirm_delete_account()
-        st.markdown(f'<div class="pilot-note">{esc(PILOT_NOTE)}</div>', unsafe_allow_html=True)
+        if not storage.is_persistent():  # Turso를 쓰면 서버가 재시작돼도 계정이 남아서 안내 불필요
+            st.markdown(f'<div class="pilot-note">{esc(PILOT_NOTE)}</div>', unsafe_allow_html=True)
 
 
 def go_home() -> None:

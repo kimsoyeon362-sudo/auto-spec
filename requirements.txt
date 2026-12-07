@@ -8,3 +8,4 @@ pydantic>=2.14           # extractor.py에서 결과 형식 정의에 직접 사
 python-dotenv>=1.2.4      # 로컬에서 .env 파일에 저장한 API 키 읽기
 truststore>=0.10         # 중간 인증서를 빠뜨린 사이트도 브라우저처럼 열기 (fetcher.py, Windows·macOS)
 cryptography>=51.0.1        # 리눅스(Streamlit Cloud)에서 빠진 중간 인증서 주소 읽기 (fetcher.py)
+libsql>=0.1.11           # Turso(SQLite 클라우드) 연결 — Secrets에 TURSO_DATABASE_URL·TURSO_AUTH_TOKEN이 있을 때 (storage.py)
