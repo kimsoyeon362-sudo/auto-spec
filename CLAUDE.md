@@ -168,6 +168,11 @@ python eval/eval_wevity.py 15   # AI 정확도 측정 (실제 API 호출, 몇 �
   요약의 万·億·千은 지우지 않고 만·억·천으로, 소제목 판별을 단어 목록 조합으로 넓힘,
   주소 한 줄이면 Enter로 분석(components/clipboard에서 Enter→Ctrl+Enter, 공고 글은 줄바꿈 유지),
   eval 보고서에 측정한 공고 번호와 holdout에서 뺀 공고 번호를 남김.
+- 2026-12-08 5차 평가(80점) 지적 수정: 본문 자르기는 사이트 전용 문구로만('Q&A'·'댓글' 소제목은 공고 안 FAQ일 수 있음),
+  '개인 또는 팀' 원문 반영(`fix_participation_type`), 연도 확인에 `title` 인자(붙여 넣은 글은 첫 줄이 제목, 단 한 줄짜리 글은 제외),
+  지난 대회 일정 줄(`_PAST_EVENT`)의 연도 무시, 링커리어 `h2.organization-name`을 '주최:' 줄로(본문에 주최 없을 때만),
+  링커리어 광고 링크 제거, PC 오류 중복(`error_inline`), 지원 완료는 마감 임박에서 제외, eval 보고서에 측정 커밋 기록.
+  최신 holdout(edd6fab): 본문만 64%, 페이지 전체 98% — README 수치. 코드를 고치면 다시 재서 README를 갱신할 것.
 
 ## 남은 일 / 알려진 문제
 
