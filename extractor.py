@@ -379,12 +379,6 @@ def period_dates(period: str, title: str = "") -> list[str]:
     return [f"{y or fallback:04d}-{mo:02d}-{d:02d}" for y, mo, d in found if (y or fallback)]
 
 
-def deadline_from_period(period: str, title: str = "") -> str:
-    """접수 기간 문구에서 마감일(마지막 날짜)을 찾습니다. 없으면 '공고에 미기재'."""
-    dates = period_dates(period, title)
-    return dates[-1] if dates else NOT_STATED
-
-
 CATEGORIES = ["기획/아이디어", "광고/마케팅", "디자인", "사진/영상", "IT/개발", "AI", "데이터",
               "문학/글쓰기", "학술/논문", "창업", "대외활동/서포터즈", "봉사", "기타"]
 # 목록에 없는 분야 이름(사이트 분류명 등)을 목록으로 옮기는 규칙: (찾을 글자, 분야)

@@ -83,8 +83,10 @@ def test_not_stated_variants_are_unified(monkeypatch):
     assert info["other_conditions"].startswith("주최사 확인 필요")  # 여러 줄 설명은 그대로 둠
 
 
-def test_deadline_from_period_handles_short_and_missing_years():
-    f = extractor.deadline_from_period
+def test_period_dates_handles_short_and_missing_years():
+    def f(period, title=""):  # 접수 기간의 마지막 날짜 = 마감일
+        dates = extractor.period_dates(period, title)
+        return dates[-1] if dates else NOT_STATED
     assert f("2026. 12. 2.(수) ~ 2026. 12. 29(화)") == "2026-12-29"
     assert f("11. 5.(목) ~ 12. 7.(월)", "2026 제천시장배 대회") == "2026-12-07"  # 연도는 제목에서
     assert f("2026. 12. 20 ~ 1. 10") == "2027-01-10"                            # 해를 넘기는 기간

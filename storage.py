@@ -37,6 +37,7 @@ LOGIN_FAIL_WINDOW = timedelta(minutes=15)  # 이 시간 안에 이만큼 틀리�
 USERNAME_PATTERN = re.compile(r"[a-z0-9_]{4,20}")  # 아이디: 영문 소문자·숫자·밑줄 4~20자
 MIN_PASSWORD = 8
 SESSION_DAYS = 30
+MEMO_MAX = 1000  # 메모 최대 글자 수
 _lock = threading.Lock()  # Streamlit은 방문자마다 다른 스레드에서 돌아서 쓰기를 한 줄로 세움
 
 SCHEMA = """
@@ -51,6 +52,7 @@ CREATE TABLE IF NOT EXISTS records (
     example   INTEGER NOT NULL DEFAULT 0, -- 예시 공고 여부
     source    TEXT NOT NULL DEFAULT '',   -- 예시 공고를 가져온 사이트
     info      TEXT NOT NULL,              -- AI가 정리한 항목(JSON)
+    memo      TEXT NOT NULL DEFAULT '',   -- 사용자가 남긴 메모 (예: 팀원 구함, 포트폴리오 준비)
     PRIMARY KEY (user_id, id)
 );
 CREATE INDEX IF NOT EXISTS idx_records_user ON records (user_id, position);
@@ -87,10 +89,6 @@ def is_persistent() -> bool:
     return _turso_settings() is not None
 
 
-def backend_name() -> str:
-    return "Turso (SQLite 클라우드)" if is_persistent() else "SQLite 파일"
-
-
 _schema_ready: set[str] = set()  # 테이블 만들기는 저장소마다 한 번만 (원격은 왕복 시간이 들어서)
 
 
@@ -110,6 +108,10 @@ def _connect():
         for statement in SCHEMA.split(";"):
             if statement.strip():
                 conn.execute(statement)
+        # 메모 칸이 생기기 전에 만든 데이터베이스에는 칸을 더함 (기존 기록은 그대로)
+        columns = [row[1] for row in conn.execute("PRAGMA table_info(records)").fetchall()]
+        if "memo" not in columns:
+            conn.execute("ALTER TABLE records ADD COLUMN memo TEXT NOT NULL DEFAULT ''")
         conn.commit()
         _schema_ready.add(target)
     return conn
@@ -147,18 +149,20 @@ def load_records(user_id: str) -> list[dict]:
         return []
     with _lock, _db() as conn:
         rows = conn.execute(
-            "SELECT id, url, title, saved_at, status, example, source, info "
+            "SELECT id, url, title, saved_at, status, example, source, info, memo "
             "FROM records WHERE user_id = ? ORDER BY position",
             (user_id,),
         ).fetchall()
     records = []
-    for rid, url, title, saved_at, status, example, source, info in rows:
+    for rid, url, title, saved_at, status, example, source, info, memo in rows:
         try:
             info_dict = json.loads(info)
         except ValueError:
             continue
         record = {"id": rid, "url": url, "title": title, "saved_at": saved_at,
                   "status": status, "info": info_dict}
+        if memo:
+            record["memo"] = memo
         if example:
             record.update(example=True, source=source)
         records.append(record)
@@ -173,7 +177,7 @@ def replace_records(user_id: str, records: list[dict]) -> None:
     rows = [
         (user_id, str(r["id"]), position, r.get("url") or "", r.get("title") or "", r.get("saved_at"),
          r.get("status") or "관심", 1 if r.get("example") else 0, r.get("source") or "",
-         json.dumps(r.get("info") or {}, ensure_ascii=False))
+         json.dumps(r.get("info") or {}, ensure_ascii=False), (r.get("memo") or "")[:MEMO_MAX])
         for position, r in enumerate(records)
         if r.get("id")
     ]
@@ -181,17 +185,10 @@ def replace_records(user_id: str, records: list[dict]) -> None:
         conn.execute("DELETE FROM records WHERE user_id = ?", (user_id,))
         conn.executemany(
             "INSERT OR REPLACE INTO records "
-            "(user_id, id, position, url, title, saved_at, status, example, source, info) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "(user_id, id, position, url, title, saved_at, status, example, source, info, memo) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             rows,
         )
-
-
-def count_records(user_id: str) -> int:
-    if not valid_user_id(user_id):
-        return 0
-    with _lock, _db() as conn:
-        return conn.execute("SELECT COUNT(*) FROM records WHERE user_id = ?", (user_id,)).fetchone()[0]
 
 
 # ── 계정 ────────────────────────────────────────────────

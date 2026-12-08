@@ -374,3 +374,30 @@ def test_applied_notice_is_not_counted_as_urgent():
     run(at)
     urgent = next(b for b in at.button if b.label.startswith("마감 임박"))
     assert urgent.label.split()[-1] == "1", urgent.label
+
+
+def test_memo_is_saved_on_record_and_shown_on_card():
+    """교안 5교시: 저장한 공고에 메모를 남기면 기록에 들어가고 카드·검색에 보임."""
+    at = AppTest.from_file(APP, default_timeout=60)
+    at.session_state["saved"] = [record("a", "메모 공모전"), record("b", "다른 공모전")]
+    run(at)
+    run(next(b for b in at.button if b.label == "열기").click())
+    memo = next(t for t in at.text_area if t.key == "memo_a")
+    run(memo.input("팀원 2명 구하기"))
+    assert next(r for r in at.session_state["saved"] if r["id"] == "a")["memo"] == "팀원 2명 구하기"
+    run(button(at, "← 보관함으로").click())
+    assert "팀원 2명 구하기" in " ".join(m.value for m in at.markdown)
+    run(next(t for t in at.text_input if t.label == "검색").input("팀원"))
+    assert len([b for b in at.button if b.label == "열기"]) == 1
+
+
+def test_compare_view_shows_notices_side_by_side():
+    """교안 5교시: 공고 2~3개를 골라 마감·상금·서류를 나란히 비교."""
+    at = AppTest.from_file(APP, default_timeout=60)
+    at.session_state["saved"] = [record("a", "비교 공모전 A", prize_details="대상 100만원"),
+                                 dict(record("b", "비교 공모전 B", required_documents="기획서"), memo="포트폴리오 필요")]
+    at.session_state["view"] = "비교"
+    run(at)
+    page = " ".join(m.value for m in at.markdown)
+    assert "<table class=\"compare\"" in page
+    assert "비교 공모전 A" in page and "비교 공모전 B" in page and "기획서" in page and "포트폴리오 필요" in page

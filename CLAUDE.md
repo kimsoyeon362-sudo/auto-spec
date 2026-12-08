@@ -17,7 +17,8 @@
 | `fetcher.py` | URL 접속·HTML 가져오기 (자바스크립트로 그리는 사이트는 `fetch_rendered_text`로 외부 읽기 서비스 사용) (브라우저 헤더, 403 재시도, EUC-KR/cp949). **내부 주소 차단**(`_ensure_public_host`, 리다이렉트도 매번 확인). 중간 인증서 빠진 사이트 보완(`_context_with_missing_intermediate`, 검사는 그대로). 포스터 이미지 받기 `fetch_image` |
 | `parser.py` | HTML에서 제목·본문 추출. `ParseError` / 이미지로만 된 공고는 `ImageOnlyError`(`.images`) / 자바스크립트로 본문을 나중에 불러오는 사이트(씽굿·티핑)는 안내 문구로 `ParseError` |
 | `extractor.py` | OpenAI `responses.parse` + Pydantic `ContestInfo`로 18개 항목 추출(분야 `category`, 3줄 요약 `summary` 포함). `extract_info_from_images`(포스터), `_fix_contradictions`(AI 답 모순 정리), `NOT_STATED="공고에 미기재"` |
-| `storage.py` | **SQLite 저장** (`data/auto_spec.db`, 방문자별 `user_id`로 구분). 테이블 `records` |
+| `storage.py` | **SQLite 저장** (`data/auto_spec.db`, 방문자별 `user_id`로 구분). 테이블 `records` (메모 칸 `memo` 포함, 옛 DB는 열 때 칸을 자동 추가) |
+| `ui_theme.py` | 색 상수와 화면 CSS(`PAGE_CSS`). 규칙 설명은 `DESIGN.md` |
 | `components/local_storage/` | 브라우저 식별 번호(uid)를 만들고, 저장 목록 백업을 localStorage에 보관 |
 | `components/clipboard/` | 휴대폰용 '복사한 주소로 바로 분석' 버튼 |
 | `examples/it_contests.json` | 예시 공고 10개 (위비티·링커리어·캠퍼스픽의 실제 IT 공모전을 이 앱으로 분석해 둔 것, 마감·임박·여유 골고루). 첫 화면·'기기 이동·백업'에서 넣고 '예시 지우기'로 삭제 |
@@ -27,7 +28,7 @@
 | `requirements.txt` | 웹 배포용. **streamlit은 1.68.x로 고정**. truststore, cryptography 포함 |
 | `requirements-dev.txt` | 테스트용 (`-r requirements.txt` + pytest) |
 | `requirements-desktop.txt` | 데스크톱용 (`-r requirements.txt` + sv-ttk) |
-| `.streamlit/config.toml` | 테마 (모노크롬: 흰 바탕 + Zinc 회색 + 딥 차콜 `#18181B`) — `app.py` 색 상수와 맞출 것 |
+| `.streamlit/config.toml` | 테마 (모노크롬: 흰 바탕 + Zinc 회색 + 딥 차콜 `#18181B`) — `ui_theme.py` 색 상수와 맞출 것 |
 
 분석 흐름: `fetch_html(url)` → `parse_html(html, url)` → `extract_info(title, body, url)` → dict.
 웹 버전 추가 흐름: `ImageOnlyError`면 `fetch_image`로 이미지 최대 4장 → `extract_info_from_images` /
@@ -82,7 +83,7 @@ python eval/eval_wevity.py 15   # AI 정확도 측정 (실제 API 호출, 몇 �
 
 ## 저장 구조 (SQLite + 브라우저 백업)
 
-- 주 저장소는 **SQLite**. Secrets/환경 변수에 `TURSO_DATABASE_URL`·`TURSO_AUTH_TOKEN`이 있으면 **Turso(SQLite 클라우드, `libsql` 패키지)**에, 없으면 파일(`data/auto_spec.db`, `AUTO_SPEC_DB`로 변경)에 저장. `storage.is_persistent()`/`backend_name()`으로 확인. `data/`는 `.gitignore`.
+- 주 저장소는 **SQLite**. Secrets/환경 변수에 `TURSO_DATABASE_URL`·`TURSO_AUTH_TOKEN`이 있으면 **Turso(SQLite 클라우드, `libsql` 패키지)**에, 없으면 파일(`data/auto_spec.db`, `AUTO_SPEC_DB`로 변경)에 저장. `storage.is_persistent()`로 확인. `data/`는 `.gitignore`.
 - 웹은 여러 방문자가 파일 하나를 같이 쓰므로, 브라우저마다 무작위 uid(localStorage `auto-spec:uid`)를 만들어 방문자별로 저장.
 - 저장 흐름: 목록이 바뀔 때마다 `save_to_database()`가 그 방문자의 목록을 한 번의 거래로 통째로 교체(`replace_records`).
 - **Streamlit Cloud는 서버가 다시 시작·재배포되면 파일이 지워짐** → 같은 목록을 브라우저(localStorage `auto-spec:saved`)에도

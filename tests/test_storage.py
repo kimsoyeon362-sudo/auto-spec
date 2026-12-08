@@ -41,7 +41,7 @@ def test_replace_handles_delete_and_edit():
     storage.replace_records(ALICE, [record("b", "B 수정됨")])   # a 삭제, b 수정
     loaded = storage.load_records(ALICE)
     assert [r["info"]["competition_name"] for r in loaded] == ["B 수정됨"]
-    assert storage.count_records(ALICE) == 1
+    assert len(loaded) == 1
 
 
 @pytest.mark.parametrize("bad", ["", None, "짧음", "x" * 100, "a' OR '1'='1"])
@@ -111,7 +111,7 @@ def test_turso_path_uses_libsql(tmp_path, monkeypatch):
     """Turso 설정이 있으면 libsql로 연결 — 실제 서버 대신 로컬 파일로 같은 코드 경로를 시험."""
     pytest.importorskip("libsql")
     monkeypatch.setattr(storage, "_turso_settings", lambda: (str(tmp_path / "turso.db"), "test-token"))
-    assert storage.is_persistent() and "Turso" in storage.backend_name()
+    assert storage.is_persistent()
     storage.replace_records(ALICE, [record("a", "A"), record("b", "B")])
     assert [r["id"] for r in storage.load_records(ALICE)] == ["a", "b"]
     storage.create_account("tursouser", "password-123")
@@ -121,7 +121,7 @@ def test_turso_path_uses_libsql(tmp_path, monkeypatch):
 
 
 def test_without_turso_is_not_persistent():
-    assert not storage.is_persistent() and storage.backend_name() == "SQLite 파일"
+    assert not storage.is_persistent()
 
 
 def test_browser_id_cannot_pretend_to_be_an_account():
@@ -141,3 +141,22 @@ def test_login_failures_are_counted_on_server():
     assert not storage.login_locked("otheruser")
     storage.clear_login_failures("lockuser")
     assert not storage.login_locked("lockuser")
+
+
+def test_memo_is_saved_and_old_database_gets_memo_column(tmp_path, monkeypatch):
+    """교안 5교시: 공고마다 메모를 남기고 다시 열어도 남아 있어야 함. 메모 칸이 없던 옛 데이터베이스도 그대로 열려야 함."""
+    import sqlite3
+    old = tmp_path / "old.db"
+    conn = sqlite3.connect(old)
+    conn.execute("CREATE TABLE records (user_id TEXT NOT NULL, id TEXT NOT NULL, position INTEGER NOT NULL, "
+                 "url TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '', saved_at TEXT, "
+                 "status TEXT NOT NULL DEFAULT '관심', example INTEGER NOT NULL DEFAULT 0, "
+                 "source TEXT NOT NULL DEFAULT '', info TEXT NOT NULL, PRIMARY KEY (user_id, id))")
+    conn.execute("INSERT INTO records (user_id, id, position, info) VALUES (?, 'a', 0, '{}')", (ALICE,))
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(storage, "db_path", lambda: old)
+    monkeypatch.delenv("TURSO_DATABASE_URL", raising=False)
+    assert storage.load_records(ALICE)[0]["id"] == "a"          # 옛 기록이 그대로 열림
+    storage.replace_records(ALICE, [{"id": "a", "info": {}, "memo": "팀원 2명 구하기"}])
+    assert storage.load_records(ALICE)[0]["memo"] == "팀원 2명 구하기"
