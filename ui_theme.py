@@ -281,7 +281,9 @@ PAGE_CSS = f"""
 
     /* 캘린더 */
     .cal-title {{ font-weight: 700; font-size: 1.1rem; color: {TEXT}; }}
-    .st-key-cal_nav [data-testid="stHorizontalBlock"] {{ gap: 0.3rem; }}
+    .st-key-cal_nav [data-testid="stHorizontalBlock"] {{ gap: 0.3rem; flex-wrap: nowrap; }}
+    .st-key-cal_nav [data-testid="stColumn"] {{ flex: 1 1 0 !important; min-width: 0 !important; width: auto !important; }}
+    .st-key-cal_nav [data-testid="stColumn"]:nth-child(2) {{ flex-grow: 1.6 !important; }}  /* 휴대폰에서도 한 줄 */
     .st-key-cal_nav button {{ min-height: 2rem; padding: 0.1rem 0.5rem; }}
     /* 달력 칸은 Streamlit 7칸 열: 칸마다 투명 버튼을 덮어 날짜를 누를 수 있게 함 (카드와 같은 방식) */
     .st-key-cal_grid {{ gap: 0; margin-top: 0.6rem; border-top: 1px solid {BORDER}; border-left: 1px solid {BORDER}; }}
@@ -289,6 +291,8 @@ PAGE_CSS = f"""
     .st-key-cal_grid [data-testid="stColumn"] {{ flex: 1 1 0 !important; min-width: 0 !important; width: auto !important;
         position: relative; border-right: 1px solid {BORDER}; border-bottom: 1px solid {BORDER}; }}
     .st-key-cal_grid [data-testid="stVerticalBlock"] {{ gap: 0; }}
+    /* Streamlit 글 블록의 아래 여백 -16px 때문에 줄이 위로 겹치던 것 → 0으로 */
+    .st-key-cal_grid [data-testid="stMarkdownContainer"] {{ margin-bottom: 0 !important; }}
     .st-key-cal_grid .stElementContainer, [class*="st-key-calday_"] {{ position: static !important; }}
     [class*="st-key-calday_"] .stButton {{ position: absolute; inset: 0; z-index: 2; width: auto !important; }}
     [class*="st-key-calday_"] .stButton button {{ width: 100%; height: 100%; opacity: 0; cursor: pointer; }}
