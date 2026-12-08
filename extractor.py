@@ -259,8 +259,13 @@ def _ask_model(user_content, body: str | None = None) -> dict[str, str]:
 
 # 요약에 가끔 섞이는 한자·일본어 글자(예: '국민 누구나参加 가능')와 소제목만 나열한 줄을 걸러 냄
 _FOREIGN_CHARS = re.compile(r"[぀-ヿ一-鿿]+")
-_HEADING_ONLY = re.compile(r"^[\s/·,]*(공모전\s*)?(개최|참가\s*자격|참가\s*대상|시상(\s*내역)?|상금|일정|접수(\s*방법)?|"
-                           r"제출(\s*서류)?|문의|주제|정보|안내|내용)(\s*에\s*관한\s*정보)?[\s/·,]*$")
+# 금액에 쓰는 한자는 지우지 않고 한글로 바꿈 ('1,000万원'을 지우면 '1,000 원'이 되어 금액이 틀려짐)
+_NUMBER_HANJA = str.maketrans({"万": "만", "萬": "만", "億": "억", "亿": "억", "千": "천", "円": "원"})
+# 소제목으로만 쓰이는 말. 한 조각이 이 말들과 이음말(및·과·등)로만 되어 있으면 소제목 나열로 봄
+_HEADING_WORD = (r"(?:공모전|공모|대회|행사|사업|모집|응모|참가|참여|지원|신청|접수|제출|심사|시상|수상|발표|결과|"
+                 r"개최|개요|목적|자격|대상|분야|주제|부문|일정|기간|방법|절차|서류|기준|내역|규모|상금|혜택|"
+                 r"유의|주의|사항|문의|문의처|주최|주관|후원|정보|안내|내용|세부|상세|기타|요강|규격|형식)")
+_HEADING_ONLY = re.compile(rf"^[\s/·,:\-•]*(?:{_HEADING_WORD}(?:\s*(?:및|과|와|등|·|,|/|에\s*관한|에\s*대한|의))*\s*)+[\s/·,:]*$")
 
 
 def _clean_summary(info: dict[str, str]) -> None:
@@ -269,7 +274,8 @@ def _clean_summary(info: dict[str, str]) -> None:
         return
     lines = []
     for line in summary.splitlines():
-        line = re.sub(r"\s{2,}", " ", _FOREIGN_CHARS.sub(" ", line)).strip()
+        line = _FOREIGN_CHARS.sub(" ", line.translate(_NUMBER_HANJA))
+        line = re.sub(r"\s{2,}", " ", line).strip()
         parts = [p for p in re.split(r"\s*/\s*", line) if p and not _HEADING_ONLY.match(p)]
         if parts and len(" ".join(parts)) >= 6:
             lines.append(" / ".join(parts))
@@ -464,10 +470,13 @@ def today_kst() -> date:
 
 
 def _year_written_near_date(source: str, year: int, month: int, day: int) -> bool:
-    """원문에서 마감 날짜(월·일)가 나온 곳 바로 앞 같은 문장 안에, 또는 제목(첫 줄)에 그 연도가 있는지.
+    """그 연도가 마감 날짜 표기의 일부로 적혀 있는지, 또는 제목(첫 줄)에 있는지.
 
-    줄바꿈이 없어진 글('…12월 20일까지2023년 수상작…')이나 전화번호(010-2023-1111),
-    다른 줄의 지난 대회 연도('2023년 5월~6월')를 근거로 삼지 않도록 날짜 바로 앞 글만 봅니다.
+    인정: '2026년 12월 20일', '2026.12.20', "'26.12.20", '2026. 12. 08.(화) ~ 12. 28.(월)',
+          '2026년 11월 1일부터 12월 20일' — 연도와 날짜 사이에 날짜·요일·시간 글자만 있을 때
+    불인정: '지난 2023년 대회는 성황리에 마쳤음 접수 마감: 12월 20일'(사이에 다른 말),
+            '…12월 20일까지2023년 수상작…'(연도가 날짜 뒤), 전화번호 010-2023-1111
+    (문장 끝을 '다.'로 찾던 방식은 '마쳤음.', '종료' 같은 끝맺음을 놓쳐 지난 연도를 믿어 버렸음)
     """
     year_pattern = re.compile(rf"(?<![\d-]){year}(?!\d)|[’'‘]\s?{year % 100:02d}(?!\d)")
     lines = source.splitlines()
@@ -475,11 +484,15 @@ def _year_written_near_date(source: str, year: int, month: int, day: int) -> boo
         return True
     date_pattern = re.compile(rf"(?<!\d)0?{month}\s*(?:월|[./-])\s*0?{day}(?!\d)")
     for match in date_pattern.finditer(source):
-        before = source[max(0, match.start() - 30):match.start()]
-        before = re.split(r"\n|[!?。]|다\.\s", before)[-1]  # 같은 문장 안쪽만 (앞 문장 끝 이후)
-        if year_pattern.search(before):
+        before = source[max(0, match.start() - 45):match.start()]
+        years = list(year_pattern.finditer(before))
+        if years and _DATE_GAP.fullmatch(before[years[-1].end():]):
             return True
     return False
+
+
+# 연도와 마감 날짜 사이에 와도 되는 글자: 숫자·공백·날짜 기호·요일·시간·'부터'·'~'
+_DATE_GAP = re.compile(r"(?:[\s\d년월일.,/\-~～〜:()（）\[\]화수목금토]|부터|오전|오후|시|분|자정)*")
 
 
 def check_deadline_year(info: dict[str, str], source: str, today: date | None = None) -> None:

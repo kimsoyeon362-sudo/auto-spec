@@ -162,6 +162,23 @@ def evaluate(url: str, real: bool = False) -> dict:
             "in_body": in_body, "seconds": round(seconds, 1)}
 
 
+def notice_list_section(results: list[dict], holdout: bool) -> list[str]:
+    """보고서 끝에 측정한 공고 목록(과 holdout이면 뺀 공고 번호)을 남겨 저장소만 보고도 확인할 수 있게 합니다.
+
+    결과 JSON은 크기·저작권 때문에 저장소에 올리지 않으므로, 어떤 공고로 쟀는지는 이 목록이 근거입니다.
+    """
+    lines = ["", "## 측정한 공고 (위비티 공고 번호 ix)", ""]
+    for r in results:
+        ix = re.search(r"ix=(\d+)", r["url"])
+        lines.append(f"- {ix.group(1) if ix else r['url']} · {r['title'][:50]}")
+    if holdout:
+        used = sorted(used_notice_ids(), key=int)
+        measured = {m for r in results for m in re.findall(r"ix=(\d+)", r["url"])}
+        lines += ["", f"## 뺀 공고: 규칙을 고칠 때 쓴 공고 {len(used)}개 (겹침 {len(measured & set(used))}개)", "",
+                  ", ".join(used)]
+    return lines
+
+
 def main() -> None:
     real = "--real" in sys.argv
     holdout = "--holdout" in sys.argv
@@ -211,6 +228,7 @@ def main() -> None:
                 ai_value = r["info"][i_key].replace("\n", " / ")[:150]
                 lines.append(f"- **{r['title'][:45]}** · {field} (본문에 정답 {'있음' if r['in_body'][field] else '없음'})  \n"
                              f"  정답: `{r['answer'].get(a_key, '')}` → AI: `{ai_value}`")
+    lines += notice_list_section(results, holdout)
     report = RESULT_DIR / f"{stamp}.md"
     report.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print("\n".join(lines[:11]))

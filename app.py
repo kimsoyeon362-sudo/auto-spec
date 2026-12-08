@@ -885,7 +885,7 @@ def render_toolbar() -> None:
         c_url, c_btn = st.columns([9, 1.1], vertical_alignment="center")
         # 여러 줄 입력칸: 공고 글을 붙여 넣어도 줄바꿈이 남아야 AI와 규칙(연도 확인 등)이 문장을 구분할 수 있음
         # (한 줄 입력칸은 붙여 넣을 때 줄바꿈을 지워 '까지2023년'처럼 문장이 붙어 버렸음)
-        url_value = c_url.text_area("공고 URL", placeholder="공고 주소(https://…)나 공고 글 전체를 붙여 넣으세요",
+        url_value = c_url.text_area("공고 URL", placeholder="공고 주소(https://…)를 넣고 Enter · 공고 글은 전체를 붙여 넣고 Ctrl+Enter 또는 분석",
                                     height=68, label_visibility="collapsed", key="notice_input")
         submitted = c_btn.form_submit_button("분석", type="primary", width="stretch", disabled=locked)
 

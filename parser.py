@@ -68,6 +68,15 @@ RECOMMENDATION_WORDS = re.compile(
 # 추천 영역 '제목'으로 볼 최대 길이. 본문 문장("다양한 분야의 아이디어를 …")에서
 # 잘리지 않도록 짧은 줄에서만 본문 끝으로 판단합니다.
 RECOMMENDATION_HEADING_MAX = 25
+# 공고 본문이 끝나고 사이트가 붙인 영역(방문자 질문·팀원 모집 글·관심 사용자 등)이 시작되는 줄.
+# 예: 링커리어는 공고 바로 아래에 '허위·과장·오류 내용이 있다면 신고해주세요.' 뒤로 방문자 글을 붙임
+# → 그 글('4명이하의 팀원모집하여 … 신청이 가능할까요?')이 공고 조건으로 읽히지 않게 여기서 본문을 끝냄
+SITE_AREA_START = re.compile(
+    r"내용이\s*있다면\s*신고|실시간\s*관심\s*현황|조회자가\s*많이\s*본|"
+    r"^담당자\s*Q\s*&\s*A|^(?:댓글|Q\s*&\s*A|질문\s*(?:과|&)?\s*답변)\s*\(?\d*\)?$",
+    re.IGNORECASE,
+)
+SITE_AREA_LINE_MAX = 40
 # 파일명이나 다운로드 주소로 첨부파일을 알아봅니다.
 FILE_LINK = re.compile(
     r"\.(?:hwp|hwpx|pdf|docx?|xlsx?|pptx?|zip|txt)(?:$|[?#\s])|"
@@ -130,6 +139,16 @@ def _clean_text(text: str) -> str:
         previous = line
 
     return "\n".join(result)
+
+
+def _cut_site_area(text: str) -> str:
+    """공고 아래에 사이트가 붙인 방문자 글 영역부터 끝까지 잘라 냅니다 (SITE_AREA_START 참고)."""
+    lines = text.split("\n")
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        if index > 0 and len(stripped) <= SITE_AREA_LINE_MAX and SITE_AREA_START.search(stripped):
+            return "\n".join(lines[:index]).strip()
+    return text
 
 
 def _extract_text(element: Tag) -> str:
@@ -499,6 +518,8 @@ def parse_html(html: str, page_url: str = "") -> tuple[str, str]:
         for candidate in _embedded_candidates(html, soup):
             if _score(candidate) > _score(body):
                 body = candidate
+        # 본문을 고른 뒤에 자름 (고르기 전에 자르면 페이지 전체가 짧아져 엉뚱한 영역이 뽑힘)
+        body = _cut_site_area(body)
 
         # 본문을 자바스크립트로 나중에 불러오는 사이트(예: 씽굿)는 HTML에 사이트 소개 문구(meta)만 있어서
         # 그걸 공고로 착각하게 됩니다. AI 비용을 쓰기 전에 알려 줍니다.

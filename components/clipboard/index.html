@@ -35,6 +35,28 @@
       reply({ error: String(e && e.name || e) });
     }
   });
+  // 위쪽 입력칸에서 Enter로 바로 분석 (주소 한 줄일 때만).
+  // 여러 줄 입력칸이라 Streamlit은 Ctrl+Enter로만 제출함 → 주소면 Enter를 Ctrl+Enter로 바꿔 보냄.
+  // 공고 글(여러 줄)을 쓰는 중이거나 한글 조합 중이면 평소처럼 줄을 바꿈.
+  try {
+    const top = window.parent;
+    if (top && !top.__autoSpecEnter) {
+      top.__autoSpecEnter = true;
+      top.document.addEventListener("keydown", function (e) {
+        const box = e.target && e.target.closest && e.target.closest(".st-key-toolbar_box");
+        if (!box || e.target.tagName !== "TEXTAREA") return;
+        if (e.key !== "Enter" || e.isComposing || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
+        const value = e.target.value.trim();
+        // 주소처럼 보일 때만 (공백 없는 한 줄 + 점 포함). 공고 글을 직접 치는 중이면 줄바꿈이 필요함
+        if (!/^\S+\.\S+$/.test(value)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        e.target.dispatchEvent(new KeyboardEvent("keydown", {
+          key: "Enter", code: "Enter", keyCode: 13, which: 13, ctrlKey: true, bubbles: true, cancelable: true,
+        }));
+      }, true);
+    }
+  } catch (e) { /* 부모 화면에 접근할 수 없으면 분석 버튼·Ctrl+Enter만 사용 */ }
   window.addEventListener("message", function () {});
   send("streamlit:componentReady", { apiVersion: 1 });
   send("streamlit:setFrameHeight", { height: 40 });

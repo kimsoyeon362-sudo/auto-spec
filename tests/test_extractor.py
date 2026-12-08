@@ -238,3 +238,32 @@ def test_summary_drops_foreign_chars_and_heading_lists(monkeypatch):
     _fake_client(monkeypatch, summary="국민 누구나参加 가능\n공모전 개최에 관한 정보 / 참가 자격 / 시상 내역\n대상 100만 원")
     info = extractor._ask_model("본문")
     assert info["summary"] == "국민 누구나 가능\n대상 100만 원"
+
+
+def test_year_in_previous_sentence_without_da_ending_is_not_trusted():
+    """4차 평가: 앞 문장이 '다.'로 끝나지 않으면('마쳤음.') 지난 대회 연도를 그대로 믿던 문제."""
+    from datetime import date
+    today = date(2026, 12, 8)
+    for source in ["공모전\n지난 2023년 대회는 성황리에 마쳤음. 접수 마감: 12월 20일까지",
+                   "공모전\n2023년 대회 결과 발표 완료 접수 마감 12월 20일"]:
+        info = fake_answer(deadline="2023-12-20")
+        extractor.check_deadline_year(info, source, today)
+        assert info["deadline"] == "2026-12-20", source
+
+
+def test_year_that_is_part_of_the_date_is_trusted():
+    from datetime import date
+    today = date(2026, 12, 8)
+    for source, deadline in [("공모전\n접수 기간: 2025. 12. 08. (화) ~ 12. 28. (월)", "2025-12-28"),
+                             ("공모전\n2025년 11월 1일부터 12월 20일 오후 6시까지", "2025-12-20"),
+                             ("공모전\n마감 '25.12.20", "2025-12-20")]:
+        info = fake_answer(deadline=deadline)
+        extractor.check_deadline_year(info, source, today)
+        assert info["deadline"] == deadline, source
+
+
+def test_summary_keeps_hanja_money_units_and_drops_more_headings(monkeypatch):
+    """4차 평가: '1,000万원'의 万을 지워 '1,000 원'이 되던 문제, 걸러지지 않던 소제목 나열."""
+    _fake_client(monkeypatch, summary="1등 상금은 1,000万원입니다.\n공모 개요, 응모 자격 및 심사 기준\n주제는 AI 활용 아이디어입니다.")
+    info = extractor._ask_model("본문")
+    assert info["summary"] == "1등 상금은 1,000만원입니다.\n주제는 AI 활용 아이디어입니다."

@@ -162,6 +162,12 @@ python eval/eval_wevity.py 15   # AI 정확도 측정 (실제 API 호출, 몇 �
   연도 확인은 월·일 바로 앞 30자·같은 문장 안 또는 제목 줄에서만(`_year_written_near_date`), 포스터는 페이지 제목만 근거,
   주최 추정에서 공모전 사이트 이름 제외(`SITE_NAMES`), 요약의 외국 글자·소제목 나열 제거(`_clean_summary`),
   classify_input을 extractor로 이동, 오류 문구의 https:// 자동 링크 방지, 휴대폰 오류 중복 줄임, eval `--holdout` 추가.
+- 2026-12-08 4차 평가(77점) 지적 수정: 링커리어 공고 아래 방문자 글(질문·팀원 모집·자소서)을 본문에서 자름
+  (parser `SITE_AREA_START`, 본문을 고른 '뒤'에 잘라야 함 — 고르기 전에 자르면 엉뚱한 영역이 뽑힘),
+  연도는 '날짜 표기의 일부'일 때만 인정(`_DATE_GAP`: 연도와 날짜 사이에 날짜·요일·시간 글자만),
+  요약의 万·億·千은 지우지 않고 만·억·천으로, 소제목 판별을 단어 목록 조합으로 넓힘,
+  주소 한 줄이면 Enter로 분석(components/clipboard에서 Enter→Ctrl+Enter, 공고 글은 줄바꿈 유지),
+  eval 보고서에 측정한 공고 번호와 holdout에서 뺀 공고 번호를 남김.
 
 ## 남은 일 / 알려진 문제
 

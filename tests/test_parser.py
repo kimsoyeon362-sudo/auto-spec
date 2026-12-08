@@ -55,3 +55,17 @@ def test_rejects_non_string():
 def test_script_rendered_error_is_a_parse_error():
     from parser import ScriptRenderedError
     assert issubclass(ScriptRenderedError, ParseError)  # 데스크톱·터미널은 ParseError로 그대로 받음
+
+
+def test_site_visitor_area_below_notice_is_cut():
+    """4차 평가: 링커리어 공고 아래 방문자 질문('4명이하의 팀원모집하여 … 가능할까요?')이 공고 조건으로 읽히던 문제."""
+    html = """<html><head><title>테스트 공모전</title></head><body><main>
+    <p>참가 자격: 대학생 누구나 지원 가능</p><p>접수 기간: 2026.11.01 ~ 2026.12.31</p>
+    <p>시상 내역: 대상 1팀 100만원, 최우수상 2팀 50만원</p><p>제출 서류: 참가 신청서, 기획서</p>
+    <p>문의: contest@example.com</p>
+    <p>허위·과장·오류 내용이 있다면 신고해주세요.</p>
+    <p>실시간 관심 현황</p><p>팀원 모집해요!</p><p>4명이하의 팀원모집하여 Track01 로 신청이 가능할까요?</p>
+    </main></body></html>"""
+    _, body = parse_html(html, "https://linkareer.com/activity/1")
+    assert "contest@example.com" in body
+    assert "가능할까요" not in body and "팀원 모집" not in body and "신고" not in body
