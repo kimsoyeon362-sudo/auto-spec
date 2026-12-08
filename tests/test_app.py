@@ -419,3 +419,18 @@ def test_compare_view_shows_notices_side_by_side():
     page = " ".join(m.value for m in at.markdown)
     assert "<table class=\"compare\"" in page
     assert "비교 공모전 A" in page and "비교 공모전 B" in page and "기획서" in page and "포트폴리오 필요" in page
+
+
+def test_calendar_export_buttons():
+    at = AppTest.from_file(APP, default_timeout=60)
+    at.session_state["saved"] = [record("a", "남은 공모전", deadline="2099-01-10"),
+                                 record("b", "지난 공모전", deadline="2020-01-10")]
+    at.session_state["view"] = "캘린더"
+    run(at)
+    labels = [d.proto.label for d in at.get("download_button")]
+    assert "남은 마감일 1개를 내 달력으로 (.ics)" in labels  # 지난 마감은 빼고
+
+    at.session_state["current"] = at.session_state["saved"][0]
+    run(at)
+    assert "달력 파일 받기 (.ics)" in [d.proto.label for d in at.get("download_button")]
+    assert any("calendar.google.com" in b.proto.url for b in at.get("link_button"))

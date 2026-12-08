@@ -1,7 +1,7 @@
 # auto-spec
 
 공모전 공고 URL을 넣거나 공고 글을 붙여 넣으면 AI가 공고 내용을 항목별로 정리해 주는 웹 서비스입니다.
-참가 자격, 접수 기간과 마감일(D-day), 시상 내역, 제출 서류, 접수 링크를 한눈에 보고, 보관함·캘린더로 마감을 관리할 수 있습니다.
+참가 자격, 접수 기간과 마감일(D-day), 시상 내역, 제출 서류, 접수 링크를 한눈에 보고, 보관함·캘린더로 마감을 관리하고, 마감일을 구글 캘린더·휴대폰 달력(.ics)으로 보내 알림을 받을 수 있습니다.
 
 - 배포 주소: https://auto-spec-soyeon.streamlit.app
 - 과목: AI플랫폼구축 · 팀 BLINK3
@@ -31,7 +31,7 @@
 3. `extractor.py`: OpenAI API(구조화된 출력)로 본문에서 공모전 정보를 뽑고, 규칙으로 결과를 다시 점검합니다
    (마감일 연도 확인, 본문에 적힌 주최 우선, '미기재' 통일 등).
 4. `storage.py`: 저장 목록과 계정을 SQLite에 저장합니다 (배포 시 SQLite 호환 클라우드 DB인 Turso).
-5. 화면: `app.py` (Streamlit 웹), 색·CSS는 `ui_theme.py`. `ui.py`(데스크톱), `main.py`(터미널)는 초기 버전입니다.
+5. 화면: `app.py` (Streamlit 웹), 색·CSS는 `ui_theme.py`, 달력 내보내기(.ics·구글 캘린더 링크)는 `calendar_export.py`. `ui.py`(데스크톱), `main.py`(터미널)는 초기 버전입니다.
 
 ## AI 정확도 (`eval/eval_wevity.py`)
 

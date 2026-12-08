@@ -60,6 +60,7 @@ from extractor import _fix_contradictions as fix_contradictions  # noqa: E402
 from fetcher import fetch_html, fetch_image, fetch_rendered_text, normalize_url  # noqa: E402
 from parser import ImageOnlyError, ParseError, ScriptRenderedError, parse_html  # noqa: E402
 import storage  # noqa: E402  (SQLite 저장)
+from calendar_export import build_ics, google_calendar_url  # noqa: E402
 from ui_theme import (  # noqa: E402  색·CSS는 ui_theme.py (규칙은 DESIGN.md)
     PAGE_CSS, ACCENT, ACCENT_BG, MUTED, SUBTLE, URGENT, URGENT_BG, SOON, CLOSED,
 )
@@ -1257,6 +1258,40 @@ def shift_month(year: int, month: int, step: int) -> tuple[int, int]:
     return index // 12, index % 12 + 1
 
 
+def deadline_date(record: dict) -> date | None:
+    try:
+        return date.fromisoformat(record["info"].get("deadline", ""))
+    except ValueError:
+        return None
+
+
+def calendar_events(records: list[dict]) -> list[dict]:
+    """달력 파일에 넣을 공고: 마감일이 오늘 이후인 것만 (지난 마감은 달력에 넣어도 쓸모없음)."""
+    today = datetime.now(KST).date()
+    events = []
+    for record in records:
+        due = deadline_date(record)
+        if due and due >= today:
+            host = record["info"].get("hosting_organization")
+            events.append({"uid": record.get("id") or uuid.uuid4().hex, "title": contest_name(record), "day": due,
+                           "url": record.get("url", ""), "host": host if has_value(host) else ""})
+    return events
+
+
+def render_calendar_export(record: dict) -> None:
+    """상세 화면 '달력에 추가' 메뉴: 구글 캘린더 바로 추가 / .ics 파일 받기."""
+    events = calendar_events([record])
+    if not events:
+        st.caption("마감일이 지나서 달력에 넣을 수 없어요.")
+        return
+    event = events[0]
+    st.link_button("구글 캘린더에 추가 ↗", google_calendar_url(event["title"], event["day"], event["url"], event["host"]),
+                   width="stretch")
+    st.download_button("달력 파일 받기 (.ics)", data=build_ics([event]), file_name="contest-deadline.ics",
+                       mime="text/calendar", width="stretch", key=f"ics_{event['uid']}")
+    st.caption("아이폰·갤럭시·아웃룩은 받은 파일을 열면 일정에 추가돼요. 마감 전날·당일 아침 알림도 함께 들어가요.")
+
+
 def render_calendar_day(year: int, month: int, day: int, day_records: list[dict], today: date,
                         picked: date | None) -> None:
     """달력 한 칸. 칸 전체를 덮는 투명 버튼(카드와 같은 방식)을 누르면 그 날짜를 고릅니다. 다시 누르면 해제."""
@@ -1301,11 +1336,8 @@ def render_calendar(records: list[dict]) -> None:
 
     by_day: dict[int, list[dict]] = {}
     for record in records:
-        try:
-            due = date.fromisoformat(record["info"].get("deadline", ""))
-        except ValueError:
-            continue
-        if (due.year, due.month) == (year, month):
+        due = deadline_date(record)
+        if due and (due.year, due.month) == (year, month):
             by_day.setdefault(due.day, []).append(record)
 
     picked = ss.cal_day if ss.cal_day and (ss.cal_day.year, ss.cal_day.month) == (year, month) else None
@@ -1332,6 +1364,13 @@ def render_calendar(records: list[dict]) -> None:
     if no_date:
         st.markdown(f'<p class="muted small">마감일이 없는 공고 {no_date}개는 달력에 표시되지 않아요.</p>',
                     unsafe_allow_html=True)
+
+    upcoming = calendar_events(records)
+    if upcoming:
+        st.download_button(f"남은 마감일 {len(upcoming)}개를 내 달력으로 (.ics)", data=build_ics(upcoming),
+                           file_name="contest-deadlines.ics", mime="text/calendar", key="ics_all")
+        st.caption("구글 캘린더는 PC에서 설정 → 가져오기, 휴대폰·아웃룩은 받은 파일을 열면 추가돼요. "
+                   "마감 전날·당일 아침 알림이 함께 들어가요. 새로 저장한 공고는 다시 받아야 반영돼요.")
 
 
 # ── 메인: 공고 상세 ───────────────────────────────────────
@@ -1379,8 +1418,8 @@ def render_summary(info: dict) -> None:
 
 def render_actions(record: dict, info: dict) -> None:
     """왼쪽: 열기·복사 버튼을 빈칸 없이 차례로 / 오른쪽: 수정·저장·삭제."""
-    cols = st.columns([1.5, 1.1, 0.9, 2.5, 0.9, 0.9], vertical_alignment="center")
-    left = iter(cols[:3])
+    cols = st.columns([1.5, 1.1, 1.1, 1.1, 1.0, 0.9, 0.9], vertical_alignment="center")
+    left = iter(cols[:4])
 
     apply_url = find_apply_url(info)
     if apply_url:
@@ -1392,19 +1431,22 @@ def render_actions(record: dict, info: dict) -> None:
     with next(left).popover("복사", width="stretch"):
         st.caption("오른쪽 위 복사 아이콘을 누르세요.")
         st.code(copy_text(record), language=None)
+    if deadline_date(record):
+        with next(left).popover("달력", width="stretch", help="마감일을 구글 캘린더·휴대폰 달력에 추가"):
+            render_calendar_export(record)
 
     if record.get("sample"):
-        cols[5].markdown('<div class="muted small" style="text-align:right;white-space:nowrap">샘플 데이터</div>',
+        cols[6].markdown('<div class="muted small" style="text-align:right;white-space:nowrap">샘플 데이터</div>',
                          unsafe_allow_html=True)
         return
-    if cols[4].button("수정", width="stretch"):
+    if cols[5].button("수정", width="stretch"):
         ss.editing = True
         st.rerun()
     if record.get("id"):
-        with cols[5], st.container(key="act_delete"):  # 평소엔 회색 글자, 마우스를 올리면 빨간색
+        with cols[6], st.container(key="act_delete"):  # 평소엔 회색 글자, 마우스를 올리면 빨간색
             if st.button("삭제", width="stretch"):
                 confirm_delete()
-    elif cols[5].button("저장", type="primary", width="stretch"):
+    elif cols[6].button("저장", type="primary", width="stretch"):
         save_current()
         st.rerun()
 

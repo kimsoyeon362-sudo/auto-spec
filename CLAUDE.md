@@ -19,6 +19,7 @@
 | `extractor.py` | OpenAI `responses.parse` + Pydantic `ContestInfo`로 18개 항목 추출(분야 `category`, 3줄 요약 `summary` 포함). `extract_info_from_images`(포스터), `_fix_contradictions`(AI 답 모순 정리), `NOT_STATED="공고에 미기재"` |
 | `storage.py` | **SQLite 저장** (`data/auto_spec.db`, 방문자별 `user_id`로 구분). 테이블 `records` (메모 칸 `memo` 포함, 옛 DB는 열 때 칸을 자동 추가) |
 | `ui_theme.py` | 색 상수와 화면 CSS(`PAGE_CSS`). 규칙 설명은 `DESIGN.md` |
+| `calendar_export.py` | 마감일 .ics 파일(하루 종일 일정 + 전날·당일 아침 알림)과 구글 캘린더 '일정 추가' 링크 |
 | `components/local_storage/` | 브라우저 식별 번호(uid)를 만들고, 저장 목록 백업을 localStorage에 보관 |
 | `components/clipboard/` | 휴대폰용 '복사한 주소로 바로 분석' 버튼 |
 | `examples/it_contests.json` | 예시 공고 10개 (위비티·링커리어·캠퍼스픽의 실제 IT 공모전을 이 앱으로 분석해 둔 것, 마감·임박·여유 골고루). 첫 화면·'기기 이동·백업'에서 넣고 '예시 지우기'로 삭제 |
