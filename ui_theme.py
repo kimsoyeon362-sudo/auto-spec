@@ -283,13 +283,24 @@ PAGE_CSS = f"""
     .cal-title {{ font-weight: 700; font-size: 1.1rem; color: {TEXT}; }}
     .st-key-cal_nav [data-testid="stHorizontalBlock"] {{ gap: 0.3rem; }}
     .st-key-cal_nav button {{ min-height: 2rem; padding: 0.1rem 0.5rem; }}
-    .cal-grid {{ display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); margin-top: 0.6rem;
-        border-top: 1px solid {BORDER}; border-left: 1px solid {BORDER}; }}
+    /* 달력 칸은 Streamlit 7칸 열: 칸마다 투명 버튼을 덮어 날짜를 누를 수 있게 함 (카드와 같은 방식) */
+    .st-key-cal_grid {{ gap: 0; margin-top: 0.6rem; border-top: 1px solid {BORDER}; border-left: 1px solid {BORDER}; }}
+    .st-key-cal_grid [data-testid="stHorizontalBlock"] {{ flex-wrap: nowrap; gap: 0; }}
+    .st-key-cal_grid [data-testid="stColumn"] {{ flex: 1 1 0 !important; min-width: 0 !important; width: auto !important;
+        position: relative; border-right: 1px solid {BORDER}; border-bottom: 1px solid {BORDER}; }}
+    .st-key-cal_grid [data-testid="stVerticalBlock"] {{ gap: 0; }}
+    .st-key-cal_grid .stElementContainer, [class*="st-key-calday_"] {{ position: static !important; }}
+    [class*="st-key-calday_"] .stButton {{ position: absolute; inset: 0; z-index: 2; width: auto !important; }}
+    [class*="st-key-calday_"] .stButton button {{ width: 100%; height: 100%; opacity: 0; cursor: pointer; }}
+    .st-key-cal_grid [data-testid="stColumn"]:has([class*="st-key-calday_"]):hover {{ background: {HOVER}; }}
+    .st-key-cal_grid [data-testid="stColumn"]:has(.cal-cell.picked) {{ background: {ACCENT_BG};
+        box-shadow: inset 0 0 0 2px {ACCENT}; }}
+    .st-key-cal_grid [data-testid="stColumn"]:has(.cal-cell.empty) {{ background: {SIDEBAR}; }}
+    .cal-week-head {{ display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }}
     .cal-head:first-child {{ color: {URGENT}; }}  /* 일요일 */
     .cal-head {{ padding: 0.35rem; font-size: 0.76rem; color: {MUTED}; text-align: center;
         border-right: 1px solid {BORDER}; border-bottom: 1px solid {BORDER}; background: {SIDEBAR}; }}
-    .cal-cell {{ min-height: 82px; padding: 0.3rem; border-right: 1px solid {BORDER}; border-bottom: 1px solid {BORDER}; }}
-    .cal-cell.empty {{ background: {SIDEBAR}; }}
+    .cal-cell {{ min-height: 82px; padding: 0.3rem; }}
     .cal-day {{ font-size: 0.78rem; color: {MUTED}; margin-bottom: 0.2rem; }}
     .cal-cell.today .cal-day {{ display: inline-block; min-width: 1.4rem; text-align: center; border-radius: 999px;
         color: #FFFFFF; background: {ACCENT}; font-weight: 600; }}

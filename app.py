@@ -301,6 +301,7 @@ ss.setdefault("login_fails", 0)       # 이번 접속에서 로그인 실패 횟
 ss.setdefault("box", "전체")          # 왼쪽 보관함 필터
 ss.setdefault("view", "카드")         # 보관함 보기 방식 (카드 / 캘린더)
 ss.setdefault("cal_month", None)      # 캘린더에서 보고 있는 달 (연, 월)
+ss.setdefault("cal_day", None)        # 캘린더에서 누른 날짜 (다른 달로 가면 무시)
 
 # 북마크 버튼으로 들어온 경우: ?url=공고주소 를 받아 바로 분석합니다.
 if st.query_params.get("url"):
@@ -1256,8 +1257,30 @@ def shift_month(year: int, month: int, step: int) -> tuple[int, int]:
     return index // 12, index % 12 + 1
 
 
+def render_calendar_day(year: int, month: int, day: int, day_records: list[dict], today: date,
+                        picked: date | None) -> None:
+    """달력 한 칸. 칸 전체를 덮는 투명 버튼(카드와 같은 방식)을 누르면 그 날짜를 고릅니다. 다시 누르면 해제."""
+    if day == 0:
+        st.markdown('<div class="cal-cell empty"></div>', unsafe_allow_html=True)
+        return
+    this_day = date(year, month, day)
+    chips = "".join(
+        f'<div class="cal-chip {deadline_state(days_left(r["info"]["deadline"]))}">'
+        f'{esc(shorten(contest_name(r), 14))}</div>'
+        for r in day_records[:3]
+    )
+    if len(day_records) > 3:
+        chips += f'<div class="cal-more">+{len(day_records) - 3}</div>'
+    classes = "cal-cell" + (" today" if this_day == today else "") + (" picked" if this_day == picked else "")
+    with st.container(key=f"calday_{day}"):
+        st.markdown(f'<div class="{classes}"><div class="cal-day">{day}</div>{chips}</div>', unsafe_allow_html=True)
+        if st.button(f"{month}월 {day}일", key=f"calpick_{day}"):
+            ss.cal_day = None if this_day == picked else this_day
+            st.rerun()
+
+
 def render_calendar(records: list[dict]) -> None:
-    """마감일 달력. 날짜 칸에 그날 마감인 공고 이름을 보여 주고, 아래에 그 달 공고 카드를 둡니다."""
+    """마감일 달력. 날짜 칸에 그날 마감인 공고 이름을 보여 주고, 날짜를 누르면 아래에 그날 공고 카드를 둡니다."""
     import calendar
 
     today = datetime.now(KST).date()
@@ -1285,31 +1308,26 @@ def render_calendar(records: list[dict]) -> None:
         if (due.year, due.month) == (year, month):
             by_day.setdefault(due.day, []).append(record)
 
-    cells = []
-    for week in calendar.Calendar(firstweekday=6).monthdayscalendar(year, month):  # 일요일부터
-        for day in week:
-            if day == 0:
-                cells.append('<div class="cal-cell empty"></div>')
-                continue
-            is_today = (year, month, day) == (today.year, today.month, today.day)
-            chips = "".join(
-                f'<div class="cal-chip {deadline_state(days_left(r["info"]["deadline"]))}">'
-                f'{esc(shorten(contest_name(r), 14))}</div>'
-                for r in by_day.get(day, [])[:3]
-            )
-            more = len(by_day.get(day, [])) - 3
-            if more > 0:
-                chips += f'<div class="cal-more">+{more}</div>'
-            cells.append(f'<div class="cal-cell{" today" if is_today else ""}">'
-                         f'<div class="cal-day">{day}</div>{chips}</div>')
+    picked = ss.cal_day if ss.cal_day and (ss.cal_day.year, ss.cal_day.month) == (year, month) else None
     week_names = "".join(f'<div class="cal-head">{name}</div>' for name in "일월화수목금토")
-    st.markdown(f'<div class="cal-grid">{week_names}{"".join(cells)}</div>', unsafe_allow_html=True)
+    with st.container(key="cal_grid", gap=None):
+        st.markdown(f'<div class="cal-week-head">{week_names}</div>', unsafe_allow_html=True)
+        for week in calendar.Calendar(firstweekday=6).monthdayscalendar(year, month):  # 일요일부터
+            for col, day in zip(st.columns(7, gap=None), week):
+                with col:
+                    render_calendar_day(year, month, day, by_day.get(day, []), today, picked)
 
-    month_records = [r for day in sorted(by_day) for r in by_day[day]]
-    st.markdown(f'<div class="section-title" style="margin-top:1.2rem">{month}월 마감 {len(month_records)}개</div>',
-                unsafe_allow_html=True)
-    if month_records:
-        render_grid(month_records)
+    if picked is None:
+        st.markdown('<p class="muted small" style="margin-top:1rem">날짜를 누르면 그날 마감인 공고가 여기에 나와요.</p>',
+                    unsafe_allow_html=True)
+    else:
+        day_records = by_day.get(picked.day, [])
+        st.markdown(f'<div class="section-title" style="margin-top:1.2rem">'
+                    f'{picked.month}월 {picked.day}일 마감 {len(day_records)}개</div>', unsafe_allow_html=True)
+        if day_records:
+            render_grid(day_records)
+        else:
+            st.markdown('<p class="muted small">이 날 마감인 공고가 없어요.</p>', unsafe_allow_html=True)
     no_date = sum(1 for r in records if days_left(r["info"].get("deadline")) is None)
     if no_date:
         st.markdown(f'<p class="muted small">마감일이 없는 공고 {no_date}개는 달력에 표시되지 않아요.</p>',

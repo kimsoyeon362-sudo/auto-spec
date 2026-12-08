@@ -110,7 +110,25 @@ def test_calendar_view_shows_deadlines():
     at.session_state["cal_month"] = (2027, 1)
     run(at)
     page = " ".join(m.value for m in at.markdown)
-    assert "2027년 1월" in page and "달력 공모전" in page and "1월 마감 1개" in page
+    assert "2027년 1월" in page and "달력 공모전" in page and "날짜를 누르면" in page
+    assert "1월 10일 마감" not in page  # 날짜를 누르기 전엔 아래에 카드 목록이 없음
+
+
+def test_calendar_day_click_shows_that_days_notices():
+    at = AppTest.from_file(APP, default_timeout=60)
+    at.session_state["saved"] = [record("a", "열흘 공모전", deadline="2027-01-10"),
+                                 record("b", "스무날 공모전", deadline="2027-01-20")]
+    at.session_state["view"] = "캘린더"
+    at.session_state["cal_month"] = (2027, 1)
+    run(at)
+    run(at.button(key="calpick_10").click())
+    page = " ".join(m.value for m in at.markdown)
+    assert "1월 10일 마감 1개" in page
+    assert "card-name" in page and page.count("스무날 공모전") == 1  # 20일 공고는 달력 칸에만
+    run(at.button(key="calpick_10").click())  # 같은 날을 다시 누르면 해제
+    assert at.session_state["cal_day"] is None
+    run(at.button(key="calpick_11").click())
+    assert "1월 11일 마감 0개" in " ".join(m.value for m in at.markdown)
 
 
 def test_bookmark_link_with_internal_address_is_refused(monkeypatch):
