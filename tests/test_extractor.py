@@ -142,3 +142,11 @@ def test_host_from_title_rules_and_generic_contact(monkeypatch):
     assert extractor.extract_info("t", "본문", "")["hosting_organization"] == "제천시"
     _fake_client(monkeypatch, competition_name="대만 단편영화 공모전", contact_organization="공모전 주최팀")
     assert extractor.extract_info("t", "문의: 공모전 주최팀", "")["hosting_organization"] == NOT_STATED
+
+
+def test_labeled_host_keeps_names_starting_with_han_or_sa():
+    """위비티 정리 칸 '주최/주관' 다음 줄의 기관명이 '한'·'사'로 시작해도 찾아야 함 (실제 조건 평가에서 발견)."""
+    f = extractor.find_labeled_hosts
+    assert f("응모대상\n제한없음\n주최/주관\n한전KPS\n후원/협찬") == "주최: 한전KPS"
+    assert f("주최\n사단법인 한옥건축학회\n접수기간") == "주최: 사단법인 한옥건축학회"
+    assert f("본 공모전을 주최한 기관은") == "" and f("주최 측 제공") == ""

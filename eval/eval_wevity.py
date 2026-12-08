@@ -4,7 +4,8 @@
 AI에는 그 칸을 뺀 본문만 넘겨서 같은 값을 찾아내는지 비교합니다.
 (정리된 칸이 없는 다른 사이트·붙여 넣은 글과 같은 조건)
 
-실행:  python eval/eval_wevity.py [공고 수, 기본 15]
+실행:  python eval/eval_wevity.py [공고 수, 기본 15] [--real]
+       --real: 정리 칸을 지우지 않고 실제 사이트와 똑같이 페이지 전체를 AI에 전달 (실제 사용 정확도)
 결과:  eval/results/ 에 날짜별 마크다운 보고서 (OpenAI API 요금이 조금 듭니다)
 """
 import json
@@ -117,12 +118,12 @@ def check_homepage(answer: str, ai_home: str, ai_links: str) -> bool | None:
 
 
 # ---------- 실행 ----------
-def evaluate(url: str) -> dict:
+def evaluate(url: str, real: bool = False) -> dict:
     html = fetcher.fetch_html(url)
+    answer = read_answer_box(BeautifulSoup(html, "html.parser"))  # 정답 읽기는 따로 (읽으면서 칸 글자를 지우기 때문)
     soup = BeautifulSoup(html, "html.parser")
-    answer = read_answer_box(soup)
     box = soup.select_one(".cd-info-list")
-    if box:
+    if box and not real:
         box.decompose()  # 정답 칸을 지우고 본문만 AI에 전달
     title, body = page_parser.parse_html(str(soup), url)[:2]
     started = time.time()
@@ -148,22 +149,25 @@ def evaluate(url: str) -> dict:
 
 
 def main() -> None:
-    count = int(sys.argv[1]) if len(sys.argv) > 1 else 15
+    real = "--real" in sys.argv
+    numbers = [a for a in sys.argv[1:] if a.isdigit()]
+    count = int(numbers[0]) if numbers else 15
     urls = collect_urls(count)
     results = []
     for i, url in enumerate(urls, 1):
         try:
-            results.append(evaluate(url))
+            results.append(evaluate(url, real))
             r = results[-1]
             print(f"[{i}/{len(urls)}] {r['title'][:40]} {r['checks']}", flush=True)
         except Exception as error:  # 한 공고가 실패해도 나머지는 계속
             print(f"[{i}/{len(urls)}] 실패 {url}: {type(error).__name__} {error}", flush=True)
 
     RESULT_DIR.mkdir(exist_ok=True)
-    stamp = datetime.now().strftime("%Y%m%d-%H%M")
+    stamp = datetime.now().strftime("%Y%m%d-%H%M") + ("-real" if real else "")
     (RESULT_DIR / f"{stamp}.json").write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    lines = [f"# AI 추출 정확도 ({stamp}, 공고 {len(results)}개)", "",
+    mode = "실제 사용 조건: 페이지 전체" if real else "어려운 조건: 정리 칸을 지운 본문만"
+    lines = [f"# AI 추출 정확도 ({stamp}, 공고 {len(results)}개, {mode})", "",
              "| 항목 | 맞음 | 비교 가능 | 정확도 | 본문에 정답이 있었던 경우 정확도 |", "|---|---|---|---|---|"]
     total_ok = total_n = 0
     for field in ["주최", "마감일", "1등 상금", "홈페이지"]:

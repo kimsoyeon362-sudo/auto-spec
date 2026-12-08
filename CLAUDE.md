@@ -43,13 +43,15 @@ pip install -r requirements-dev.txt
 streamlit run app.py            # http://localhost:8501 (8501이 쓰이고 있으면 --server.port 8502)
 python -m pytest                # 테스트 (약 1분, 요금 0원)
 python ui.py                    # 데스크톱 버전 (requirements-desktop.txt 필요)
-python eval/eval_wevity.py 15   # AI 정확도 측정 (실제 API 호출, 몇 분·요금 조금)
+python eval/eval_wevity.py 15   # AI 정확도 측정 (실제 API 호출, 몇 분·요금 조금). --real: 실제 사용 조건
 ```
 
 - **정확도 측정** (`eval/eval_wevity.py`): 위비티 공고의 정리 칸(주최/접수기간/1등 상금/홈페이지)을 정답으로 두고,
   그 칸을 지운 본문만 AI에 넣어 비교. 결과는 `eval/results/*.md` (json은 gitignore).
   2026-12-07: 개선 전 62% → 개선 후 67~76% (마감일 87→93~100%, 1등 상금 91→100%, 본문에 있는 홈페이지 50→100%).
-  주최는 실행마다 53~73%로 흔들림. 위비티 본문 대부분에 주최가 안 적혀 있어서(정답이 본문에 없음) 한계가 있음.
+  실제 사용 조건(`--real`, 위비티 정리 칸까지 AI에 전달): 2회 모두 주최·마감일·1등 상금·홈페이지 100% (2026-12-08).
+  단, 정리 칸에 정답이 그대로 있어 쉬운 조건이므로 정리 칸이 없는 사이트는 위 '어려운 조건' 숫자에 가까움.
+  주최(어려운 조건)는 실행마다 53~73%로 흔들림. 위비티 본문 대부분에 주최가 안 적혀 있어서(정답이 본문에 없음) 한계가 있음.
 - 주최 정하는 순서(`_fill_host`): 본문의 '주최 OO' 표기(`find_labeled_hosts`, 규칙) → 표기가 없으면 AI 주최는 추측이라 버림
   → 공모전 이름 속 기관(AI 보조 항목 `organization_in_title`, 이름에 실제로 있어야 함 / 'OO시장배'·'㈜OO'는 규칙)
   → 문의처 기관(`contact_organization`)에 '(문의처 기준)' 표시. 보조 항목 두 개는 결과에서 지움(화면에 안 나감).
