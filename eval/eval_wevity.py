@@ -200,7 +200,12 @@ def main() -> None:
 
     mode = "실제 사용 조건: 페이지 전체" if real else "어려운 조건: 정리 칸을 지운 본문만"
     mode += ", 처음 보는 공고(목록 2~4쪽)" if holdout else ", 규칙 수정에 쓴 공고(목록 1쪽)"
+    # 어느 코드로 쟀는지 남김 (규칙을 고친 뒤에도 옛 수치를 쓰는 일이 없게)
+    import subprocess
+    commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True,
+                            cwd=Path(__file__).resolve().parent.parent).stdout.strip() or "알 수 없음"
     lines = [f"# AI 추출 정확도 ({stamp}, 공고 {len(results)}개, {mode})", "",
+             f"측정한 코드: 커밋 `{commit}`", "",
              "| 항목 | 맞음 | 비교 가능 | 정확도 | 본문에 정답이 있었던 경우 정확도 |", "|---|---|---|---|---|"]
     total_ok = total_n = 0
     for field in ["주최", "마감일", "1등 상금", "홈페이지"]:
