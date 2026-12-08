@@ -204,3 +204,37 @@ def test_year_elsewhere_in_notice_does_not_skip_the_check():
     info = fake_answer(deadline="2026-12-20")                     # 접수 문장에 연도가 있으면 그대로
     extractor.check_deadline_year(info, "공모전\n접수 기간: 2026-12-01 ~ 2026-12-20", date(2026, 12, 8))
     assert info["deadline"] == "2026-12-20" and info["other_conditions"] == NOT_STATED
+
+
+def test_year_check_works_on_text_without_line_breaks():
+    """한 줄 입력칸이 줄바꿈을 지워 '까지2023년'처럼 붙은 글에서도 연도 검사가 작동해야 함 (3차 평가에서 재현)."""
+    from datetime import date
+    today = date(2026, 12, 8)
+    flat = "AI 공모전 접수 ~12월 20일까지2023년 대상 수상작 전시 / 문의 010-2023-1111 / 지난 대회: 2023년 5월~6월"
+    info = fake_answer(deadline="2023-12-20")
+    extractor.check_deadline_year(info, "\n" + flat, today)       # 제목 없음
+    assert info["deadline"] == "2026-12-20" and "추정" in info["other_conditions"]
+
+    for written in ["접수 기간: 2026. 12. 1.(월) ~ 12. 20.(일)", "마감 2026년 12월 20일", "접수기간 2026-12-01 ~ 2026-12-20"]:
+        info = fake_answer(deadline="2026-12-20")                 # 날짜 앞 같은 문장에 연도 → 그대로
+        extractor.check_deadline_year(info, "\n" + written, today)
+        assert info["other_conditions"] == NOT_STATED, written
+
+
+def test_poster_year_is_checked_against_page_title_only(monkeypatch):
+    _fake_client(monkeypatch, deadline="2023-12-20", contest_period="2023.12.01 ~ 2023.12.20")
+    info = extractor.extract_info_from_images("AI 포스터 공모전", [("image/png", b"x")])
+    assert info["deadline"] != "2023-12-20" and "추정" in info["other_conditions"]
+
+
+def test_site_name_is_not_used_as_host(monkeypatch):
+    """링커리어 '담당자: 링커리어'가 '(문의처 기준) 링커리어'로 나오던 문제 (3차 평가 지적)."""
+    _fake_client(monkeypatch, competition_name="국가시범도시 AI 공모전", contact_organization="링커리어")
+    info = extractor.extract_info("t", "담당자: 링커리어\n접수: 12월 31일까지", "")
+    assert info["hosting_organization"] == NOT_STATED
+
+
+def test_summary_drops_foreign_chars_and_heading_lists(monkeypatch):
+    _fake_client(monkeypatch, summary="국민 누구나参加 가능\n공모전 개최에 관한 정보 / 참가 자격 / 시상 내역\n대상 100만 원")
+    info = extractor._ask_model("본문")
+    assert info["summary"] == "국민 누구나 가능\n대상 100만 원"

@@ -77,7 +77,10 @@ class ContestInfo(BaseModel):
         )
     )
     summary: str = Field(
-        description="참가자가 알아야 할 핵심을 3줄로: 무엇을 하는지 / 누가 참가하는지 / 무엇을 받는지. 줄마다 줄바꿈, 각 40자 이내"
+        description=(
+            "참가자가 알아야 할 핵심을 한국어 문장 3줄로: 무엇을 하는지 / 누가 참가하는지 / 무엇을 받는지. "
+            "줄마다 줄바꿈, 각 40자 이내. 원문에 있는 내용만 쓰고, '참가 자격'처럼 소제목만 나열하지 말 것"
+        )
     )
 
 
@@ -249,8 +252,36 @@ def _ask_model(user_content, body: str | None = None) -> dict[str, str]:
     elif len(dates) == 2 and info["deadline"] == dates[0] < dates[1]:
         info["deadline"] = dates[1]  # AI가 '시작 ~ 끝' 기간의 시작일을 마감일로 적은 경우만 바로잡음
     _fill_host(info, body)
+    _clean_summary(info)
     _fix_contradictions(info)
     return info
+
+
+# 요약에 가끔 섞이는 한자·일본어 글자(예: '국민 누구나参加 가능')와 소제목만 나열한 줄을 걸러 냄
+_FOREIGN_CHARS = re.compile(r"[぀-ヿ一-鿿]+")
+_HEADING_ONLY = re.compile(r"^[\s/·,]*(공모전\s*)?(개최|참가\s*자격|참가\s*대상|시상(\s*내역)?|상금|일정|접수(\s*방법)?|"
+                           r"제출(\s*서류)?|문의|주제|정보|안내|내용)(\s*에\s*관한\s*정보)?[\s/·,]*$")
+
+
+def _clean_summary(info: dict[str, str]) -> None:
+    summary = info.get("summary", NOT_STATED)
+    if summary == NOT_STATED:
+        return
+    lines = []
+    for line in summary.splitlines():
+        line = re.sub(r"\s{2,}", " ", _FOREIGN_CHARS.sub(" ", line)).strip()
+        parts = [p for p in re.split(r"\s*/\s*", line) if p and not _HEADING_ONLY.match(p)]
+        if parts and len(" ".join(parts)) >= 6:
+            lines.append(" / ".join(parts))
+    info["summary"] = "\n".join(lines) if lines else NOT_STATED
+
+
+# 공모전 정보 사이트 이름: 주최로 쓰면 안 됨 (공고를 모아 올린 곳일 뿐)
+SITE_NAMES = re.compile(
+    r"위비티|wevity|링커리어|linkareer|캠퍼스픽|campuspick|요즘것들|씽굿|thinkcontest|씽유|콘테스트코리아|올콘|allcon|"
+    r"슈퍼루키|대티즌|스펙토리|해커블|티핑|슥삭|디자인정글|데이콘|dacon|hola|공모전\s*사이트",
+    re.IGNORECASE,
+)
 
 
 def _fill_host(info: dict[str, str], body: str | None = None) -> None:
@@ -278,13 +309,15 @@ def _fill_host(info: dict[str, str], body: str | None = None) -> None:
     # 'OO시장배', '㈜OO 공모전'처럼 이름에서 규칙으로 바로 알 수 있는 기관
     cup = re.search(r"([가-힣]{1,6}?)(시장|도지사|군수|구청장)배", name)
     company = re.search(r"(?:㈜|\(주\)|주식회사)\s*([가-힣A-Za-z0-9]{2,20})", name)
-    generic_contact = re.fullmatch(r"(공모전\s*)?(주최|주관|운영)\s*(팀|측|사무국)?|.*\?$", contact.strip())
+    # 공고를 올린 사이트 이름(예: 링커리어 페이지의 '담당자: 링커리어')은 주최가 아님
+    generic_contact = (re.fullmatch(r"(공모전\s*)?(주최|주관|운영)\s*(팀|측|사무국)?|.*\?$", contact.strip())
+                       or SITE_NAMES.search(contact))
     generic_title = re.fullmatch(r"(공모전|대회|어워드|해커톤|챌린지|콘테스트|공모|행사)", in_title.strip())
     if cup:  # 규칙으로 확실한 경우는 그대로
         info["hosting_organization"] = cup.group(1) + {"시장": "시", "도지사": "도", "군수": "군", "구청장": "구"}[cup.group(2)]
     elif company:
         info["hosting_organization"] = company.group(0).strip()
-    elif (in_title != NOT_STATED and not generic_title and len(_squash(in_title)) >= 2
+    elif (in_title != NOT_STATED and not generic_title and not SITE_NAMES.search(in_title) and len(_squash(in_title)) >= 2
             and _squash(in_title) in title):  # 이름에 실제로 있는지 확인
         # AI가 이름에서 고른 단어는 기관이 아닐 수 있어(예: '국가시범도시 AI 공모전' → 국가시범도시, 실제 주최는 국토교통부)
         # 추정이라고 표시해 사용자가 그대로 믿지 않게 함
@@ -418,8 +451,9 @@ def extract_info_from_images(title: str, images: list[tuple[str, bytes]], url: s
         content.append({"type": "input_image", "image_url": f"data:{mime};base64,{encoded}", "detail": "high"})
 
     info = _ask_model(content)
-    # 포스터는 원문 글이 없으므로 AI가 포스터에서 읽은 제목·접수 기간으로 연도를 확인
-    check_deadline_year(info, f"{title} {info.get('competition_name', '')}\n접수 {info.get('contest_period', '')}")
+    # 포스터는 원문 글이 없어서 AI가 읽은 날짜를 확인할 근거가 사람이 쓴 페이지 제목뿐임
+    # (AI 답으로 AI 답을 확인하지 않음) → 제목에 그 연도가 없으면 오늘 기준으로 보고 추정 표시
+    check_deadline_year(info, title)
     info["related_links"] = _merge_links(info["related_links"], [], set())
     _add_note(info, "(참고: 포스터 이미지를 읽어 정리했어요. 글자를 잘못 읽었을 수 있으니 원문과 확인하세요.)")
     return info
@@ -427,6 +461,25 @@ def extract_info_from_images(title: str, images: list[tuple[str, bytes]], url: s
 
 def today_kst() -> date:
     return datetime.now(timezone(timedelta(hours=9))).date()
+
+
+def _year_written_near_date(source: str, year: int, month: int, day: int) -> bool:
+    """원문에서 마감 날짜(월·일)가 나온 곳 바로 앞 같은 문장 안에, 또는 제목(첫 줄)에 그 연도가 있는지.
+
+    줄바꿈이 없어진 글('…12월 20일까지2023년 수상작…')이나 전화번호(010-2023-1111),
+    다른 줄의 지난 대회 연도('2023년 5월~6월')를 근거로 삼지 않도록 날짜 바로 앞 글만 봅니다.
+    """
+    year_pattern = re.compile(rf"(?<![\d-]){year}(?!\d)|[’'‘]\s?{year % 100:02d}(?!\d)")
+    lines = source.splitlines()
+    if lines and year_pattern.search(lines[0]):
+        return True
+    date_pattern = re.compile(rf"(?<!\d)0?{month}\s*(?:월|[./-])\s*0?{day}(?!\d)")
+    for match in date_pattern.finditer(source):
+        before = source[max(0, match.start() - 30):match.start()]
+        before = re.split(r"\n|[!?。]|다\.\s", before)[-1]  # 같은 문장 안쪽만 (앞 문장 끝 이후)
+        if year_pattern.search(before):
+            return True
+    return False
 
 
 def check_deadline_year(info: dict[str, str], source: str, today: date | None = None) -> None:
@@ -439,19 +492,8 @@ def check_deadline_year(info: dict[str, str], source: str, today: date | None = 
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", deadline):
         return
     year = int(deadline[:4])
-    # 연도는 원문의 제목(첫 줄)과 접수·마감 문장에서만 찾음.
-    # 전화번호 010-2023-1111이나 '2023년 수상작' 같은 다른 곳의 숫자로 검사를 건너뛰지 않게 하기 위함
-    lines = source.splitlines()
-    context = [lines[0] if lines else ""]
-    keyword = re.compile(r"접수|마감|기간|모집|까지|~|∼|deadline", re.IGNORECASE)
-    for i, line in enumerate(lines[1:], start=1):
-        if keyword.search(line):
-            context.append(line)
-            if not re.search(r"\d", line):  # '접수기간'처럼 제목만 있는 줄이면 다음 줄의 날짜도 포함 (표 형식)
-                context += lines[i + 1:i + 2]
-    year_pattern = rf"(?<![\d-]){year}(?!\d)|[’'‘]\s?{year % 100:02d}(?!\d)"
-    if any(re.search(year_pattern, part) for part in context):
-        return  # 접수·마감 문장에 그 연도가 있으면 그대로 믿음
+    if _year_written_near_date(source, year, int(deadline[5:7]), int(deadline[8:10])):
+        return  # 원문에서 그 날짜 바로 앞(같은 문장)이나 제목에 그 연도가 있으면 그대로 믿음
     today = today or today_kst()
     month, day = int(deadline[5:7]), int(deadline[8:10])
     for guess_year in (today.year - 1, today.year, today.year + 1):

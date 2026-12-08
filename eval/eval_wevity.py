@@ -4,7 +4,8 @@
 AI에는 그 칸을 뺀 본문만 넘겨서 같은 값을 찾아내는지 비교합니다.
 (정리된 칸이 없는 다른 사이트·붙여 넣은 글과 같은 조건)
 
-실행:  python eval/eval_wevity.py [공고 수, 기본 15] [--real]
+실행:  python eval/eval_wevity.py [공고 수, 기본 15] [--real] [--holdout]
+       --holdout: 규칙을 고칠 때 쓰지 않은 공고(목록 2~4쪽)로 평가
        --real: 정리 칸을 지우지 않고 실제 사이트와 똑같이 페이지 전체를 AI에 전달 (실제 사용 정확도)
 결과:  eval/results/ 에 날짜별 마크다운 보고서 (OpenAI API 요금이 조금 듭니다)
 """
@@ -32,13 +33,26 @@ RESULT_DIR = Path(__file__).resolve().parent / "results"
 
 
 # ---------- 공고 모으기 ----------
-def collect_urls(count: int) -> list[str]:
+def used_notice_ids() -> set[str]:
+    """지금까지 규칙 수정용으로 측정한 공고 번호 (holdout이 아닌 결과 파일들)."""
+    ids = set()
+    for path in RESULT_DIR.glob("*.json"):
+        if "holdout" not in path.name:
+            ids |= {m for r in json.loads(path.read_text(encoding="utf-8")) for m in re.findall(r"ix=(\d+)", r["url"])}
+    return ids
+
+
+def collect_urls(count: int, holdout: bool = False) -> list[str]:
+    # --holdout: 규칙을 고칠 때 쓴 공고(지난 측정 기록에 있는 공고 번호)는 빼고, 목록 2~4쪽에서 처음 보는 공고만 고름
+    used = used_notice_ids() if holdout else set()
     per_category = []
     for cidx in CATEGORY_IDS:
-        html = fetcher.fetch_html(f"{BASE}?c=find&s=1&gub=1&cidx={cidx}")
-        soup = BeautifulSoup(html, "html.parser")
-        hrefs = list(dict.fromkeys(a["href"] for a in soup.select("a[href*='gbn=view']")))
-        per_category.append([BASE + h.lstrip("/") for h in hrefs])
+        bucket = []
+        for page in ([2, 3, 4] if holdout else [1]):
+            html = fetcher.fetch_html(f"{BASE}?c=find&s=1&gub=1&cidx={cidx}&gp={page}")
+            soup = BeautifulSoup(html, "html.parser")
+            bucket += [BASE + a["href"].lstrip("/") for a in soup.select("a[href*='gbn=view']")]
+        per_category.append([u for u in dict.fromkeys(bucket) if re.search(r"ix=(\d+)", u).group(1) not in used])
     urls, seen = [], set()
     while len(urls) < count and any(per_category):  # 분야를 번갈아 가며 한 개씩
         for bucket in per_category:
@@ -150,9 +164,10 @@ def evaluate(url: str, real: bool = False) -> dict:
 
 def main() -> None:
     real = "--real" in sys.argv
+    holdout = "--holdout" in sys.argv
     numbers = [a for a in sys.argv[1:] if a.isdigit()]
     count = int(numbers[0]) if numbers else 15
-    urls = collect_urls(count)
+    urls = collect_urls(count, holdout)
     results = []
     for i, url in enumerate(urls, 1):
         try:
@@ -163,10 +178,11 @@ def main() -> None:
             print(f"[{i}/{len(urls)}] 실패 {url}: {type(error).__name__} {error}", flush=True)
 
     RESULT_DIR.mkdir(exist_ok=True)
-    stamp = datetime.now().strftime("%Y%m%d-%H%M") + ("-real" if real else "")
+    stamp = datetime.now().strftime("%Y%m%d-%H%M") + ("-real" if real else "") + ("-holdout" if holdout else "")
     (RESULT_DIR / f"{stamp}.json").write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
 
     mode = "실제 사용 조건: 페이지 전체" if real else "어려운 조건: 정리 칸을 지운 본문만"
+    mode += ", 처음 보는 공고(목록 2~4쪽)" if holdout else ", 규칙 수정에 쓴 공고(목록 1쪽)"
     lines = [f"# AI 추출 정확도 ({stamp}, 공고 {len(results)}개, {mode})", "",
              "| 항목 | 맞음 | 비교 가능 | 정확도 | 본문에 정답이 있었던 경우 정확도 |", "|---|---|---|---|---|"]
     total_ok = total_n = 0

@@ -284,11 +284,15 @@ st.markdown(
     /* 위쪽 입력 줄: 스크롤해도 위에 붙어 있음, 여백은 얇게 */
     .st-key-toolbar_box {{ position: sticky; top: 0; z-index: 50; background: {BG};
         padding: 0.2rem 0 0.45rem; border-bottom: 1px solid {BORDER}; margin-bottom: 1rem; }}
-    .st-key-toolbar_box [data-baseweb="input"] {{ background: {SIDEBAR}; border: 1px solid {BORDER};
+    .st-key-toolbar_box [data-baseweb="input"], .st-key-toolbar_box [data-baseweb="textarea"] {{
+        background: {SIDEBAR}; border: 1px solid {BORDER};
         border-radius: 8px; transition: border-color 0.15s, box-shadow 0.15s, background-color 0.15s; }}
-    .st-key-toolbar_box [data-baseweb="input"]:focus-within {{ background: {BG}; border-color: {ACCENT};
+    .st-key-toolbar_box [data-baseweb="input"]:focus-within,
+    .st-key-toolbar_box [data-baseweb="textarea"]:focus-within {{ background: {BG}; border-color: {ACCENT};
         box-shadow: 0 0 0 3px rgba(24,24,27,0.08); }}
-    .st-key-toolbar_box input::placeholder {{ color: {FAINT}; }}
+    .st-key-toolbar_box input::placeholder, .st-key-toolbar_box textarea::placeholder {{ color: {FAINT}; }}
+    .st-key-toolbar_box textarea {{ background: transparent; line-height: 1.45; }}
+    [data-testid="InputInstructions"] {{ display: none; }}  /* 'Press Enter…' 안내가 입력 글자와 겹침 (PC·휴대폰 모두) */
     button[kind="primary"], button[kind="primaryFormSubmit"] {{ transition: background-color 0.15s, transform 0.1s; }}
     button[kind="primary"]:active, button[kind="primaryFormSubmit"]:active {{ transform: scale(0.98); }}
 
@@ -473,8 +477,6 @@ st.markdown(
         .summary {{ grid-template-columns: 1fr; }}
         .kv td.k {{ width: 92px; white-space: normal; }}
         .statusbar span:first-child {{ overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }}
-        .statusbar span.error {{ white-space: normal; overflow: visible; flex: 1; }}  /* 오류 안내는 잘리지 않게 줄바꿈 */
-        [data-testid="InputInstructions"] {{ display: none; }}  /* 'Press Enter to submit form'이 입력 글자와 겹침 */
         .cal-chip {{ font-size: 0.62rem; padding: 0.05rem 0.15rem; }}
         .cal-cell {{ min-height: 56px; padding: 0.15rem; }}
     }}
@@ -881,8 +883,10 @@ def render_toolbar() -> None:
     locked = bool(app_password()) and not ss.get("unlocked")
     with st.container(key="toolbar_box"), st.form("toolbar", border=False):
         c_url, c_btn = st.columns([9, 1.1], vertical_alignment="center")
-        url_value = c_url.text_input("공고 URL", placeholder="공고 주소(https://…)나 공고 글 전체를 붙여 넣으세요",
-                                     label_visibility="collapsed")
+        # 여러 줄 입력칸: 공고 글을 붙여 넣어도 줄바꿈이 남아야 AI와 규칙(연도 확인 등)이 문장을 구분할 수 있음
+        # (한 줄 입력칸은 붙여 넣을 때 줄바꿈을 지워 '까지2023년'처럼 문장이 붙어 버렸음)
+        url_value = c_url.text_area("공고 URL", placeholder="공고 주소(https://…)나 공고 글 전체를 붙여 넣으세요",
+                                    height=68, label_visibility="collapsed", key="notice_input")
         submitted = c_btn.form_submit_button("분석", type="primary", width="stretch", disabled=locked)
 
     # 휴대폰용: 공모전 앱·사이트에서 '링크 복사' 후 이 버튼 한 번이면 분석 (넓은 화면에서는 CSS로 숨김)
@@ -902,7 +906,7 @@ def render_toolbar() -> None:
     # 아래 상태 줄은 휴대폰에서 놓치기 쉬워서, 방금 생긴 오류는 입력칸 바로 아래에 한 번 더 보여 줌
     if ss.get("status_fresh"):
         ss.status_fresh = False
-        st.error(ss.status[0])
+        st.error(ss.status[0].replace("://", "\\://"))  # 'https://'가 링크로 바뀌지 않게 (마크다운 자동 링크 막기)
 
     if locked:
         typed = st.text_input("접근 비밀번호", type="password", placeholder="분석하려면 비밀번호를 입력하세요")
