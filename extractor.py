@@ -280,13 +280,15 @@ def _fill_host(info: dict[str, str], body: str | None = None) -> None:
     company = re.search(r"(?:㈜|\(주\)|주식회사)\s*([가-힣A-Za-z0-9]{2,20})", name)
     generic_contact = re.fullmatch(r"(공모전\s*)?(주최|주관|운영)\s*(팀|측|사무국)?|.*\?$", contact.strip())
     generic_title = re.fullmatch(r"(공모전|대회|어워드|해커톤|챌린지|콘테스트|공모|행사)", in_title.strip())
-    if (in_title != NOT_STATED and not generic_title and len(_squash(in_title)) >= 2
-            and _squash(in_title) in title):  # 이름에 실제로 있는지 확인
-        info["hosting_organization"] = in_title
-    elif cup:
+    if cup:  # 규칙으로 확실한 경우는 그대로
         info["hosting_organization"] = cup.group(1) + {"시장": "시", "도지사": "도", "군수": "군", "구청장": "구"}[cup.group(2)]
     elif company:
         info["hosting_organization"] = company.group(0).strip()
+    elif (in_title != NOT_STATED and not generic_title and len(_squash(in_title)) >= 2
+            and _squash(in_title) in title):  # 이름에 실제로 있는지 확인
+        # AI가 이름에서 고른 단어는 기관이 아닐 수 있어(예: '국가시범도시 AI 공모전' → 국가시범도시, 실제 주최는 국토교통부)
+        # 추정이라고 표시해 사용자가 그대로 믿지 않게 함
+        info["hosting_organization"] = f"(공모전 이름 기준) {in_title}"
     elif (contact != NOT_STATED and len(contact) <= 40 and not generic_contact
           and (body is None or _squash(contact) in _squash(body))):
         info["hosting_organization"] = f"(문의처 기준) {contact}"
@@ -416,6 +418,8 @@ def extract_info_from_images(title: str, images: list[tuple[str, bytes]], url: s
         content.append({"type": "input_image", "image_url": f"data:{mime};base64,{encoded}", "detail": "high"})
 
     info = _ask_model(content)
+    # 포스터는 원문 글이 없으므로 AI가 포스터에서 읽은 제목·접수 기간으로 연도를 확인
+    check_deadline_year(info, f"{title} {info.get('competition_name', '')}\n접수 {info.get('contest_period', '')}")
     info["related_links"] = _merge_links(info["related_links"], [], set())
     _add_note(info, "(참고: 포스터 이미지를 읽어 정리했어요. 글자를 잘못 읽었을 수 있으니 원문과 확인하세요.)")
     return info
@@ -435,8 +439,19 @@ def check_deadline_year(info: dict[str, str], source: str, today: date | None = 
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", deadline):
         return
     year = int(deadline[:4])
-    if re.search(rf"{year}|[’'‘]\s?{year % 100:02d}(?!\d)", source):
-        return  # 원문에 그 연도가 있으면 그대로 믿음
+    # 연도는 원문의 제목(첫 줄)과 접수·마감 문장에서만 찾음.
+    # 전화번호 010-2023-1111이나 '2023년 수상작' 같은 다른 곳의 숫자로 검사를 건너뛰지 않게 하기 위함
+    lines = source.splitlines()
+    context = [lines[0] if lines else ""]
+    keyword = re.compile(r"접수|마감|기간|모집|까지|~|∼|deadline", re.IGNORECASE)
+    for i, line in enumerate(lines[1:], start=1):
+        if keyword.search(line):
+            context.append(line)
+            if not re.search(r"\d", line):  # '접수기간'처럼 제목만 있는 줄이면 다음 줄의 날짜도 포함 (표 형식)
+                context += lines[i + 1:i + 2]
+    year_pattern = rf"(?<![\d-]){year}(?!\d)|[’'‘]\s?{year % 100:02d}(?!\d)"
+    if any(re.search(year_pattern, part) for part in context):
+        return  # 접수·마감 문장에 그 연도가 있으면 그대로 믿음
     today = today or today_kst()
     month, day = int(deadline[5:7]), int(deadline[8:10])
     for guess_year in (today.year - 1, today.year, today.year + 1):

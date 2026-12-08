@@ -124,7 +124,7 @@ def test_host_filled_from_title_then_contact(monkeypatch):
     _fake_client(monkeypatch, competition_name="2026 한전KPS 환경사랑 공모전",
                  organization_in_title="한전KPS", contact_organization="환경팀")
     info = extractor._ask_model("본문")
-    assert info["hosting_organization"] == "한전KPS"
+    assert info["hosting_organization"] == "(공모전 이름 기준) 한전KPS"  # AI가 이름에서 고른 기관은 추정 표시
     assert "organization_in_title" not in info and "contact_organization" not in info  # 보조 항목은 화면에 안 나감
 
     _fake_client(monkeypatch, competition_name="제14회 한옥디자인 국제 공모전",
@@ -184,3 +184,23 @@ def test_classify_input_keeps_pasted_notice_with_links_as_text():
     assert f("www.wevity.com/?c=find&ix=1") == "url"
     assert f("htps//wevity.com/abc") == "bad_url"
     assert f("공모전 정리해 줘") == "short"
+
+
+def test_title_word_used_as_host_is_marked_as_guess(monkeypatch):
+    """링커리어 '국가시범도시 AI 공모전'이 주최 '국가시범도시'로 표시 없이 나오던 문제 (2차 평가 지적)."""
+    _fake_client(monkeypatch, competition_name="2026 국가시범도시 AI 아이디어 공모전", organization_in_title="국가시범도시")
+    info = extractor.extract_info("t", "참가 대상: 누구나\n접수: 12월 31일까지", "")
+    assert info["hosting_organization"] == "(공모전 이름 기준) 국가시범도시"
+
+
+def test_year_elsewhere_in_notice_does_not_skip_the_check():
+    """전화번호·지난 수상작의 연도 숫자 때문에 연도 검사를 건너뛰던 문제 (2차 평가 지적)."""
+    from datetime import date
+    source = "AI 아이디어 공모전\n접수: 12월 20일까지\n2023년 수상작 전시 안내\n문의 010-2023-1111"
+    info = fake_answer(deadline="2023-12-20")
+    extractor.check_deadline_year(info, source, date(2026, 12, 8))
+    assert info["deadline"] == "2026-12-20"
+
+    info = fake_answer(deadline="2026-12-20")                     # 접수 문장에 연도가 있으면 그대로
+    extractor.check_deadline_year(info, "공모전\n접수 기간: 2026-12-01 ~ 2026-12-20", date(2026, 12, 8))
+    assert info["deadline"] == "2026-12-20" and info["other_conditions"] == NOT_STATED

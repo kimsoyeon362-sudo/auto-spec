@@ -473,6 +473,8 @@ st.markdown(
         .summary {{ grid-template-columns: 1fr; }}
         .kv td.k {{ width: 92px; white-space: normal; }}
         .statusbar span:first-child {{ overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }}
+        .statusbar span.error {{ white-space: normal; overflow: visible; flex: 1; }}  /* 오류 안내는 잘리지 않게 줄바꿈 */
+        [data-testid="InputInstructions"] {{ display: none; }}  /* 'Press Enter to submit form'이 입력 글자와 겹침 */
         .cal-chip {{ font-size: 0.62rem; padding: 0.05rem 0.15rem; }}
         .cal-cell {{ min-height: 56px; padding: 0.15rem; }}
     }}
@@ -681,6 +683,7 @@ if st.query_params.get("url"):
 
 def set_status(text: str, error: bool = False) -> None:
     ss.status = (text, error)
+    ss.status_fresh = error  # 오류는 다음 화면에서 입력칸 바로 아래에도 한 번 크게 보여 줌 (render_toolbar)
 
 
 def open_record(record: dict | None, clear_selection: bool = True) -> None:
@@ -896,6 +899,10 @@ def render_toolbar() -> None:
             ss.pending_url = url
         st.rerun()
     progress_area = st.empty()
+    # 아래 상태 줄은 휴대폰에서 놓치기 쉬워서, 방금 생긴 오류는 입력칸 바로 아래에 한 번 더 보여 줌
+    if ss.get("status_fresh"):
+        ss.status_fresh = False
+        st.error(ss.status[0])
 
     if locked:
         typed = st.text_input("접근 비밀번호", type="password", placeholder="분석하려면 비밀번호를 입력하세요")
@@ -932,6 +939,7 @@ def render_toolbar() -> None:
             else:
                 set_status(f"글이 너무 짧아요. 공고 주소(https://…)나 공고 글 전체({MIN_PASTED_TEXT}자 이상)를 "
                            "붙여 넣어 주세요.", error=True)
+        st.rerun()  # 안내를 입력칸 바로 아래에 바로 보여 주기 위해 다시 그림
 
 
 # ── 보관함: 필터·정렬·카드 ───────────────────────────────
