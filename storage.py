@@ -29,6 +29,11 @@ from pathlib import Path
 
 DEFAULT_DB = Path(__file__).resolve().parent / "data" / "auto_spec.db"
 USER_ID_PATTERN = re.compile(r"[A-Za-z0-9-]{16,64}|acct-[a-z0-9_]{4,20}")  # 브라우저 번호 또는 계정
+# 브라우저가 보내는 번호는 무작위 UUID(또는 16진수 32자리)만 인정. 'acct-'로 시작하는 계정 번호를
+# 브라우저 값으로 흉내 내면 남의 목록을 읽고 덮어쓸 수 있으므로 반드시 이 형식으로 따로 검사함
+GUEST_ID_PATTERN = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{32}")
+LOGIN_FAIL_LIMIT = 10           # 아이디 하나당
+LOGIN_FAIL_WINDOW = timedelta(minutes=15)  # 이 시간 안에 이만큼 틀리면 잠시 잠금 (새로고침해도 유지)
 USERNAME_PATTERN = re.compile(r"[a-z0-9_]{4,20}")  # 아이디: 영문 소문자·숫자·밑줄 4~20자
 MIN_PASSWORD = 8
 SESSION_DAYS = 30
@@ -60,6 +65,11 @@ CREATE TABLE IF NOT EXISTS sessions (
     username   TEXT NOT NULL REFERENCES accounts(username) ON DELETE CASCADE,
     expires_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS login_failures (
+    username  TEXT NOT NULL,               -- 로그인에 실패한 아이디
+    failed_at TEXT NOT NULL                -- 실패 시각 (UTC)
+);
+CREATE INDEX IF NOT EXISTS idx_login_failures ON login_failures (username, failed_at);
 """
 
 
@@ -124,6 +134,11 @@ def _db():
 
 def valid_user_id(user_id: str | None) -> bool:
     return bool(user_id) and bool(USER_ID_PATTERN.fullmatch(user_id))
+
+
+def valid_guest_id(uid: str | None) -> bool:
+    """브라우저가 보낸 식별 번호가 무작위 번호 형식인지 (계정 번호 흉내 차단)."""
+    return isinstance(uid, str) and bool(GUEST_ID_PATTERN.fullmatch(uid))
 
 
 def load_records(user_id: str) -> list[dict]:
@@ -228,6 +243,28 @@ def verify_login(username: str, password: str) -> bool:
         _hash_password(password or "", b"0" * 16)  # 없는 아이디도 시간이 비슷하게 걸리도록
         return False
     return hmac.compare_digest(row[0], _hash_password(password or "", bytes.fromhex(row[1])))
+
+
+def login_locked(username: str) -> bool:
+    """최근 15분 안에 이 아이디로 10번 넘게 틀렸는지. 접속(새로고침)과 상관없이 서버에 기록됨."""
+    since = (datetime.now(timezone.utc) - LOGIN_FAIL_WINDOW).isoformat()
+    with _lock, _db() as conn:
+        count = conn.execute("SELECT COUNT(*) FROM login_failures WHERE username = ? AND failed_at > ?",
+                             ((username or "").strip().lower(), since)).fetchone()[0]
+    return count >= LOGIN_FAIL_LIMIT
+
+
+def record_login_failure(username: str) -> None:
+    now = datetime.now(timezone.utc)
+    with _lock, _db() as conn:
+        conn.execute("DELETE FROM login_failures WHERE failed_at < ?", ((now - LOGIN_FAIL_WINDOW).isoformat(),))
+        conn.execute("INSERT INTO login_failures (username, failed_at) VALUES (?, ?)",
+                     ((username or "").strip().lower()[:40], now.isoformat()))
+
+
+def clear_login_failures(username: str) -> None:
+    with _lock, _db() as conn:
+        conn.execute("DELETE FROM login_failures WHERE username = ?", ((username or "").strip().lower(),))
 
 
 def change_password(username: str, old_password: str, new_password: str) -> None:

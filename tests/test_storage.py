@@ -122,3 +122,22 @@ def test_turso_path_uses_libsql(tmp_path, monkeypatch):
 
 def test_without_turso_is_not_persistent():
     assert not storage.is_persistent() and storage.backend_name() == "SQLite 파일"
+
+
+def test_browser_id_cannot_pretend_to_be_an_account():
+    """브라우저 값을 'acct-아이디'로 바꿔 남의 계정 목록을 여는 공격 차단 (교수 평가에서 지적)."""
+    assert storage.valid_guest_id(ALICE)
+    assert storage.valid_guest_id("0123456789abcdef0123456789abcdef")
+    for fake in ["acct-tursouser", "acct-abcdefghijklmn", "ACCT-ABCDEFGHIJKLMNOP", "../../etc", "", None, 123]:
+        assert not storage.valid_guest_id(fake)
+
+
+def test_login_failures_are_counted_on_server():
+    storage.create_account("lockuser", "password-123")
+    for _ in range(storage.LOGIN_FAIL_LIMIT):
+        assert not storage.login_locked("lockuser")
+        storage.record_login_failure("LockUser ")   # 대소문자·공백이 달라도 같은 아이디로 셈
+    assert storage.login_locked("lockuser")
+    assert not storage.login_locked("otheruser")
+    storage.clear_login_failures("lockuser")
+    assert not storage.login_locked("lockuser")

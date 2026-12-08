@@ -3,6 +3,7 @@
 import base64
 import os
 import re
+from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
 from typing import Literal
 
@@ -136,6 +137,32 @@ def find_urls(text: str) -> list[str]:
     return list(dict.fromkeys(u for u in urls if u))
 
 
+MIN_PASTED_TEXT = 150  # 이 글자 수 이상 붙여 넣으면 '공고 글'로 보고 글 자체를 분석
+
+
+def classify_input(text: str) -> str:
+    """입력 칸 내용이 무엇인지: 'url'(주소만) / 'text'(공고 글) / 'bad_url'(주소 오타) / 'short'(짧은 글).
+
+    실제 공고 글에는 접수 링크가 들어 있는 경우가 많아서, 링크가 있어도 글이 길면 글 자체를 분석합니다.
+    (예전에는 링크가 하나라도 있으면 글을 버리고 그 링크만 분석해 엉뚱한 페이지나 404가 나왔음)
+    """
+    urls = find_urls(text)
+    rest = text
+    for u in urls:
+        rest = rest.replace(u, " ")
+    if urls and len(rest.strip()) < 30:   # 주소(와 짧은 설명)만 있음
+        return "url"
+    if len(text) >= MIN_PASTED_TEXT:
+        return "text"
+    if urls:
+        return "url"
+    if re.fullmatch(r"(www\.)?[\w-]+(\.[\w-]+)*\.[a-z]{2,}(/\S*)?", text, re.IGNORECASE):
+        return "url"                      # 'www.wevity.com/...'처럼 https:// 없이 넣은 주소 (자동으로 붙임)
+    if re.search(r"\bh?t?t?p?s?:?/{1,2}\w|\bwww\.|\w\.(com|kr|net|org|co\.kr)\b", text, re.IGNORECASE):
+        return "bad_url"                  # 'htps//wevity', 'wevity.com/...'처럼 주소를 잘못 붙여 넣은 경우
+    return "short"
+
+
 def _find_labeled_urls(body: str, label_pattern: str) -> list[str]:
     """특정 안내 문구가 붙은 줄에서 URL을 찾습니다."""
     found: list[str] = []
@@ -164,7 +191,10 @@ def find_labeled_hosts(body: str) -> str:
     for label, name in _HOST_LABEL.findall(body or ""):
         name = re.split(r"\s{2,}|[,，]\s*(?=주\s*관)|\s+(?=주\s*관|후\s*원|협\s*찬|협\s*력)", name.strip())[0].strip(" :：.-")
         key = re.sub(r"\s", "", label)
-        if len(name) >= 2 and not re.search(r"\d{2,}-\d{3,}|@|https?://", name) and name not in found[key]:
+        # 기관 이름이 아니라 문장('주최 측에서 정한 일정에 따라 진행됩니다')이면 버림
+        sentence = re.search(r"(니다|해요|어요|아요|습니다|한다|된다|됩니다)\W*$", name) or name.count(" ") >= 4
+        if (len(name) >= 2 and not sentence and not re.search(r"\d{2,}-\d{3,}|@|https?://", name)
+                and name not in found[key]):
             found[key].append(name)
     parts = [f"{key}: {', '.join(names[:3])}" for key, names in found.items() if names]
     return " / ".join(parts)
@@ -391,6 +421,39 @@ def extract_info_from_images(title: str, images: list[tuple[str, bytes]], url: s
     return info
 
 
+def today_kst() -> date:
+    return datetime.now(timezone(timedelta(hours=9))).date()
+
+
+def check_deadline_year(info: dict[str, str], source: str, today: date | None = None) -> None:
+    """원문에 없는 연도로 마감일을 만들었으면 오늘 기준으로 바로잡고 추정이라고 알립니다.
+
+    예: 연도 없이 '12월 20일까지'인 공고를 AI가 2023-12-20으로 적으면 '마감됨'으로 보여 공모전을 놓치게 됨.
+    → 오늘 이후(또는 최근 한 달 안)의 가장 가까운 12월 20일로 바꿈.
+    """
+    deadline = info.get("deadline", NOT_STATED)
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", deadline):
+        return
+    year = int(deadline[:4])
+    if re.search(rf"{year}|[’'‘]\s?{year % 100:02d}(?!\d)", source):
+        return  # 원문에 그 연도가 있으면 그대로 믿음
+    today = today or today_kst()
+    month, day = int(deadline[5:7]), int(deadline[8:10])
+    for guess_year in (today.year - 1, today.year, today.year + 1):
+        try:
+            guess = date(guess_year, month, day)
+        except ValueError:  # 2월 29일 등
+            continue
+        if guess >= today - timedelta(days=31):  # 최근 한 달 안에 끝났거나 앞으로 올 날짜 중 가장 가까운 것
+            break
+    else:
+        info["deadline"] = NOT_STATED
+        return
+    if guess.isoformat() != deadline:
+        info["deadline"] = guess.isoformat()
+    _add_note(info, f"(참고: 공고에 연도가 없어 마감일을 {guess.year}년으로 추정했어요. 원문에서 꼭 확인하세요.)")
+
+
 def extract_info(title: str, body: str, url: str = "") -> dict[str, str]:
     """공고 제목과 본문에서 공모전 정보를 추출합니다."""
     if not body or not body.strip():
@@ -398,11 +461,13 @@ def extract_info(title: str, body: str, url: str = "") -> dict[str, str]:
 
     truncated = len(body) > MAX_BODY_CHARS
     user_prompt = (
+        f"오늘 날짜: {today_kst().isoformat()} (공고에 연도가 없을 때 참고)\n\n"
         f"가져온 페이지 URL:\n{url}\n\n"
         f"페이지 제목:\n{title}\n\n"
         f"페이지 본문:\n<<<\n{body[:MAX_BODY_CHARS]}\n>>>"
     )
     info = _ask_model(user_prompt, body)
+    check_deadline_year(info, f"{title}\n{body}")
 
     # 본문에 '공식 홈페이지'라고 표시된 줄의 URL은 확실한 값으로 반영
     homepage_urls = _find_labeled_urls(body, r"공식\s*홈페이지|주최사?\s*홈페이지")

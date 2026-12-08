@@ -150,3 +150,37 @@ def test_labeled_host_keeps_names_starting_with_han_or_sa():
     assert f("응모대상\n제한없음\n주최/주관\n한전KPS\n후원/협찬") == "주최: 한전KPS"
     assert f("주최\n사단법인 한옥건축학회\n접수기간") == "주최: 사단법인 한옥건축학회"
     assert f("본 공모전을 주최한 기관은") == "" and f("주최 측 제공") == ""
+
+
+def test_deadline_year_not_in_source_is_guessed_from_today():
+    """연도 없이 '12월 20일까지'를 AI가 2023-12-20으로 적어 '마감됨'이 되던 문제 (교수 평가에서 지적)."""
+    from datetime import date
+    today = date(2026, 12, 8)
+    info = fake_answer(deadline="2023-12-20")
+    extractor.check_deadline_year(info, "접수: 12월 20일까지", today)
+    assert info["deadline"] == "2026-12-20" and "추정" in info["other_conditions"]
+
+    info = fake_answer(deadline="2023-01-10")                    # 해를 넘기는 날짜 → 다음 해
+    extractor.check_deadline_year(info, "1월 10일 마감", today)
+    assert info["deadline"] == "2027-01-10"
+
+    info = fake_answer(deadline="2023-12-20")                    # 원문에 연도가 있으면 그대로 (진짜 지난 공고)
+    extractor.check_deadline_year(info, "2023년 12월 20일 마감", today)
+    assert info["deadline"] == "2023-12-20" and info["other_conditions"] == NOT_STATED
+
+
+def test_sentence_after_host_label_is_not_a_host():
+    assert extractor.find_labeled_hosts("주최 기관의 사정에 따라 일정이 바뀔 수 있습니다") == ""
+
+
+def test_classify_input_keeps_pasted_notice_with_links_as_text():
+    """접수 링크가 든 공고 글을 붙여 넣으면 링크만 분석하던 문제 (교수 평가에서 지적)."""
+    f = extractor.classify_input
+    notice = "2026 AI 아이디어 공모전\n■ 참가 대상: 대학생\n■ 접수 기간: 12월 1일 ~ 12월 20일\n" * 3 + \
+             "■ 접수: https://forms.gle/abc123 에서 신청서를 제출하세요."
+    assert len(notice) >= extractor.MIN_PASTED_TEXT and f(notice) == "text"
+    assert f("https://www.wevity.com/?c=find&ix=1") == "url"
+    assert f("[위비티] AI 공모전 https://www.wevity.com/?c=find&ix=1") == "url"   # 휴대폰 공유 문구
+    assert f("www.wevity.com/?c=find&ix=1") == "url"
+    assert f("htps//wevity.com/abc") == "bad_url"
+    assert f("공모전 정리해 줘") == "short"

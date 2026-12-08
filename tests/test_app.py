@@ -259,6 +259,21 @@ def test_saved_list_goes_to_sqlite_and_comes_back(monkeypatch, tmp_path):
     assert at2.session_state["saved"][0]["status"] == "지원 예정"
 
 
+def test_fake_account_id_from_browser_cannot_read_or_overwrite(monkeypatch, tmp_path):
+    """브라우저 식별 번호를 'acct-남의아이디'로 바꿔도 그 계정 목록을 읽거나 덮어쓰지 못함."""
+    import storage
+    monkeypatch.setenv("AUTO_SPEC_DB", str(tmp_path / "app.db"))
+    storage.create_account("victim", "password-123")
+    storage.replace_records(storage.account_owner("victim"), [record("v", "피해자 공고")])
+
+    _fake_browser(monkeypatch, "acct-victim", [record("x", "공격자가 넣은 공고")])
+    at = run(AppTest.from_file(APP, default_timeout=60))
+    run(at)
+    assert at.session_state["uid"] is None
+    assert all(r["id"] != "v" for r in at.session_state["saved"])               # 남의 목록이 안 보임
+    assert [r["id"] for r in storage.load_records("acct-victim")] == ["v"]      # 남의 목록이 안 바뀜
+
+
 def test_signup_moves_guest_list_into_account_and_logout(monkeypatch, tmp_path):
     import storage
     monkeypatch.setenv("AUTO_SPEC_DB", str(tmp_path / "acct.db"))

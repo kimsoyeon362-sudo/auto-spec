@@ -53,7 +53,8 @@ def load_secrets_to_env() -> None:
 load_secrets_to_env()
 
 from extractor import (  # noqa: E402
-    MAX_IMAGES, NOT_STATED, ExtractError, extract_info, extract_info_from_images, find_urls,
+    MAX_IMAGES, MIN_PASTED_TEXT, NOT_STATED, ExtractError, classify_input, extract_info, extract_info_from_images,
+    find_urls,
 )
 from extractor import _fix_contradictions as fix_contradictions  # noqa: E402
 from fetcher import fetch_html, fetch_image, fetch_rendered_text, normalize_url  # noqa: E402
@@ -798,7 +799,9 @@ def run_analysis(url: str, area) -> None:
                 raise ScriptRenderedError("공고 본문을 찾지 못했어요. 목록 페이지가 아니라 공고 하나를 연 상세 페이지 주소인지 확인해 주세요.")
         except ScriptRenderedError as notice:
             # 씽굿·데이콘처럼 자바스크립트로 그리는 사이트: 외부 읽기 서비스로 다시 읽기 (10초 안팎)
-            progress.progress(1 / 3, text="이 사이트는 화면을 그린 뒤 글을 불러와서, 브라우저로 다시 읽는 중… (10초쯤)")
+            # 이때 공고 주소가 외부 서비스(Jina Reader)로 전달되므로 화면에 알림 (README '외부 서비스' 참고)
+            progress.progress(1 / 3, text="이 사이트는 화면을 그린 뒤 글을 불러와서, 외부 읽기 서비스(Jina Reader)로 "
+                                          "공고 주소를 보내 다시 읽는 중… (10초쯤)")
             try:
                 rendered_title, body = fetch_rendered_text(url)
             except (ValueError, RuntimeError):
@@ -835,9 +838,6 @@ def run_analysis(url: str, area) -> None:
         progress.empty()
     open_record({"id": None, "url": url, "title": title, "saved_at": None, "info": info})
     set_status("분석을 마쳤어요. 내용을 확인하고 저장하세요.")
-
-
-MIN_PASTED_TEXT = 150  # 주소 없이 이 글자 수 이상 붙여 넣으면 '공고 글'로 보고 바로 분석
 
 
 def run_text_analysis(text: str, area) -> None:
@@ -919,12 +919,19 @@ def render_toolbar() -> None:
             set_status("공고 주소나 공고 글을 붙여 넣으세요.", error=True)
         elif ss.editing:
             set_status("수정 중인 내용을 먼저 저장하거나 취소하세요.", error=True)
-        elif not find_urls(text) and len(text) >= MIN_PASTED_TEXT:
-            run_text_analysis(text, progress_area)  # 주소가 없는 긴 글 = 공고 본문
-            st.rerun()
         else:
-            run_analysis(url, progress_area)
-            st.rerun()
+            kind = classify_input(text)
+            if kind == "text":
+                run_text_analysis(text, progress_area)  # 공고 글 (안에 접수 링크가 있어도 글 자체를 분석)
+                st.rerun()
+            elif kind == "url":
+                run_analysis(url, progress_area)
+                st.rerun()
+            elif kind == "bad_url":
+                set_status("주소 형식이 올바르지 않아요. https://로 시작하는 공고 주소 전체를 붙여 넣어 주세요.", error=True)
+            else:
+                set_status(f"글이 너무 짧아요. 공고 주소(https://…)나 공고 글 전체({MIN_PASTED_TEXT}자 이상)를 "
+                           "붙여 넣어 주세요.", error=True)
 
 
 # ── 보관함: 필터·정렬·카드 ───────────────────────────────
@@ -1112,9 +1119,25 @@ TRANSFER_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # 헷갈리는 0/O, 1/I 
 TRANSFER_MAX_TRIES = 10
 
 
+TRANSFER_GLOBAL_FAILS = 60  # 서버 전체에서 10분에 이만큼 틀리면 잠시 코드 입력을 막음 (새로고침 반복 대입 차단)
+
+
 @st.cache_resource
 def transfer_store() -> dict:
-    return {"lock": threading.Lock(), "codes": {}}
+    return {"lock": threading.Lock(), "codes": {}, "fails": []}
+
+
+def transfer_blocked() -> bool:
+    store, now = transfer_store(), time.time()
+    with store["lock"]:
+        store["fails"] = [t for t in store["fails"] if t > now - TRANSFER_TTL]
+        return len(store["fails"]) >= TRANSFER_GLOBAL_FAILS
+
+
+def record_transfer_failure() -> None:
+    store = transfer_store()
+    with store["lock"]:
+        store["fails"].append(time.time())
 
 
 def create_transfer_code(records: list[dict]) -> str:
@@ -1157,12 +1180,13 @@ def render_transfer() -> None:
         typed = st.text_input("받은 코드", placeholder="받은 코드 6자리", label_visibility="collapsed", max_chars=8)
         received = st.form_submit_button("가져오기", width="stretch")
     if received and typed.strip():
-        if ss.get("code_tries", 0) >= TRANSFER_MAX_TRIES:
-            set_status("코드를 너무 많이 틀렸어요. 페이지를 새로 열어 다시 시도해 주세요.", error=True)
+        if ss.get("code_tries", 0) >= TRANSFER_MAX_TRIES or transfer_blocked():
+            set_status("코드를 너무 많이 틀렸어요. 10분 뒤에 다시 시도해 주세요.", error=True)
             return
         data = read_transfer_code(typed)
         if data is None:
             ss.code_tries = ss.get("code_tries", 0) + 1
+            record_transfer_failure()
             set_status("코드가 맞지 않거나 10분이 지났어요. 보내는 기기에서 새 코드를 만들어 주세요.", error=True)
         else:
             new, _ = merge_imported(data)
@@ -1322,13 +1346,16 @@ def render_login_page() -> None:
             password = st.text_input("비밀번호", type="password", key="login_pw")
             submitted = st.form_submit_button("로그인", type="primary", width="stretch")
         if submitted:
-            if ss.login_fails >= MAX_LOGIN_FAILS:
-                st.error("로그인을 너무 많이 실패했어요. 페이지를 새로 열고 다시 시도해 주세요.")
+            # 실패 횟수는 이 접속(5회)과 서버 기록(아이디당 15분에 10회) 두 곳에서 셈 → 새로고침해도 초기화 안 됨
+            if ss.login_fails >= MAX_LOGIN_FAILS or storage.login_locked(username):
+                st.error("로그인을 너무 많이 실패했어요. 15분 뒤에 다시 시도해 주세요.")
             elif storage.verify_login(username, password):
+                storage.clear_login_failures(username)
                 log_in(username.strip().lower())
                 st.rerun()
             else:
                 ss.login_fails += 1
+                storage.record_login_failure(username)
                 st.error("아이디 또는 비밀번호가 맞지 않아요.")
 
         with signup_tab, st.form("signup_form", border=False):
@@ -1944,7 +1971,8 @@ def sync_browser_storage() -> None:
         return
     ss.storage_loaded = True
     uid = result.get("uid")
-    ss.uid = uid if storage.valid_user_id(uid) else None
+    # 브라우저 값은 무작위 번호 형식만 인정 ('acct-아이디'로 바꿔 남의 계정 목록을 여는 것 차단)
+    ss.uid = uid if storage.valid_guest_id(uid) else None
     # 로그인 유지: 브라우저에 남은 토큰이 아직 유효하면 그 계정으로
     token = result.get("token")
     if token:
