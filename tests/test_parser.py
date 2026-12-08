@@ -69,3 +69,23 @@ def test_site_visitor_area_below_notice_is_cut():
     _, body = parse_html(html, "https://linkareer.com/activity/1")
     assert "contest@example.com" in body
     assert "가능할까요" not in body and "팀원 모집" not in body and "신고" not in body
+
+
+def test_faq_and_comment_headings_inside_notice_are_kept():
+    """5차 평가: 공고 안 'Q&A'·'댓글' 소제목에서 본문이 잘려 마감·문의가 빠지던 문제."""
+    from parser import _cut_site_area
+    text = "공모 안내\n참가 대상: 대학생\nQ&A\nQ. 팀 참가 가능?\nA. 4명까지\n댓글\n접수 마감 12월 20일"
+    assert _cut_site_area(text) == text
+    assert _cut_site_area("공모 안내\n문의: a@b.c\n담당자 Q&A (3)\n방문자 질문") == "공모 안내\n문의: a@b.c"
+
+
+def test_linkareer_organization_name_becomes_host_line():
+    """5차 평가: 링커리어가 제목 아래에만 적는 기관명(국토교통부)을 주최로 쓰지 못하던 문제."""
+    page = """<html><head><title>AI 공모전</title></head><body><h2 class="organization-name">국토교통부</h2><main>
+    <p>참가 자격: 대학생 누구나 지원 가능</p><p>접수 기간: 2026.11.01 ~ 2026.12.31</p>
+    <p>시상 내역: 대상 1팀 100만원, 최우수상 2팀 50만원</p><p>제출 서류: 참가 신청서, 기획서</p>
+    </main></body></html>"""
+    _, body = parse_html(page, "https://linkareer.com/activity/1")
+    assert body.startswith("주최: 국토교통부")
+    _, body = parse_html(page.replace("<p>참가 자격", "<p>주최: LH</p><p>참가 자격"), "https://linkareer.com/activity/1")
+    assert "주최: 국토교통부" not in body  # 본문에 주최가 있으면 본문을 따름

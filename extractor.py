@@ -23,7 +23,8 @@ TRAILING_PUNCT = ".,;:!?)]"
 #관련 링크에서 뺄 노이즈 (이미지, SNS 공유 등)
 NOISE_URL = re.compile(
     r"\.(png|jpe?g|gif|webp|svg|ico)(\?|$)|facebook\.com/sharer|twitter\.com/intent|"
-    r"share\.kakao|band\.us/plugin",
+    r"share\.kakao|band\.us/plugin|"
+    r"linkareer\.com/(?:cover-letter|mentor)|community\.linkareer\.com",  # 사이트 자체 광고(자소서 검색기 등)
     re.IGNORECASE,
 )
 
@@ -205,7 +206,8 @@ def find_labeled_hosts(body: str) -> str:
 
 def _merge_links(current: str, extra: list[str], exclude: set[str]) -> str:
     """기존 링크 목록에 새 URL을 줄 단위로 비교해 추가합니다."""
-    existing = [] if current == NOT_STATED else [l for l in current.splitlines() if l.strip()]
+    existing = [] if current == NOT_STATED else [
+        line for line in current.splitlines() if line.strip() and not NOISE_URL.search(line)]
     existing_urls = {u for line in existing for u in find_urls(line)}
     for url in extra:
         if url in existing_urls or url in exclude or NOISE_URL.search(url):
@@ -459,7 +461,7 @@ def extract_info_from_images(title: str, images: list[tuple[str, bytes]], url: s
     info = _ask_model(content)
     # 포스터는 원문 글이 없어서 AI가 읽은 날짜를 확인할 근거가 사람이 쓴 페이지 제목뿐임
     # (AI 답으로 AI 답을 확인하지 않음) → 제목에 그 연도가 없으면 오늘 기준으로 보고 추정 표시
-    check_deadline_year(info, title)
+    check_deadline_year(info, "", title=title)
     info["related_links"] = _merge_links(info["related_links"], [], set())
     _add_note(info, "(참고: 포스터 이미지를 읽어 정리했어요. 글자를 잘못 읽었을 수 있으니 원문과 확인하세요.)")
     return info
@@ -469,7 +471,7 @@ def today_kst() -> date:
     return datetime.now(timezone(timedelta(hours=9))).date()
 
 
-def _year_written_near_date(source: str, year: int, month: int, day: int) -> bool:
+def _year_written_near_date(source: str, year: int, month: int, day: int, title: str = "") -> bool:
     """그 연도가 마감 날짜 표기의 일부로 적혀 있는지, 또는 제목(첫 줄)에 있는지.
 
     인정: '2026년 12월 20일', '2026.12.20', "'26.12.20", '2026. 12. 08.(화) ~ 12. 28.(월)',
@@ -479,23 +481,33 @@ def _year_written_near_date(source: str, year: int, month: int, day: int) -> boo
     (문장 끝을 '다.'로 찾던 방식은 '마쳤음.', '종료' 같은 끝맺음을 놓쳐 지난 연도를 믿어 버렸음)
     """
     year_pattern = re.compile(rf"(?<![\d-]){year}(?!\d)|[’'‘]\s?{year % 100:02d}(?!\d)")
-    lines = source.splitlines()
-    if lines and year_pattern.search(lines[0]):
+    # 제목: 첫 번째 글자가 있는 줄 (붙여 넣은 글은 페이지 제목이 없어 첫 줄이 공고 이름)
+    # 줄바꿈이 없어진 글은 첫 줄이 글 전체라 제목으로 보지 않음 (제목은 짧고, 아래에 본문 줄이 따로 있음)
+    filled = [line for line in source.splitlines() if line.strip()]
+    first_line = filled[0] if len(filled) > 1 else ""
+    if year_pattern.search(title) or (len(first_line) <= 100 and year_pattern.search(first_line)):
         return True
     date_pattern = re.compile(rf"(?<!\d)0?{month}\s*(?:월|[./-])\s*0?{day}(?!\d)")
     for match in date_pattern.finditer(source):
-        before = source[max(0, match.start() - 45):match.start()]
+        line_start = source.rfind("\n", 0, match.start()) + 1
+        line_end = source.find("\n", match.end())
+        if _PAST_EVENT.search(source[line_start:line_end if line_end != -1 else None]):
+            continue  # '지난 대회 2023. 11. 1. ~ 12. 20. 성료' 같은 지난 대회 일정은 근거로 쓰지 않음
+        before = source[max(line_start, match.start() - 45):match.start()]
         years = list(year_pattern.finditer(before))
         if years and _DATE_GAP.fullmatch(before[years[-1].end():]):
             return True
     return False
 
 
+_PAST_EVENT = re.compile(r"지난|작년|전년|역대|성료|이전\s*대회|종료된")
+
+
 # 연도와 마감 날짜 사이에 와도 되는 글자: 숫자·공백·날짜 기호·요일·시간·'부터'·'~'
 _DATE_GAP = re.compile(r"(?:[\s\d년월일.,/\-~～〜:()（）\[\]화수목금토]|부터|오전|오후|시|분|자정)*")
 
 
-def check_deadline_year(info: dict[str, str], source: str, today: date | None = None) -> None:
+def check_deadline_year(info: dict[str, str], source: str, today: date | None = None, title: str = "") -> None:
     """원문에 없는 연도로 마감일을 만들었으면 오늘 기준으로 바로잡고 추정이라고 알립니다.
 
     예: 연도 없이 '12월 20일까지'인 공고를 AI가 2023-12-20으로 적으면 '마감됨'으로 보여 공모전을 놓치게 됨.
@@ -505,7 +517,7 @@ def check_deadline_year(info: dict[str, str], source: str, today: date | None = 
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", deadline):
         return
     year = int(deadline[:4])
-    if _year_written_near_date(source, year, int(deadline[5:7]), int(deadline[8:10])):
+    if _year_written_near_date(source, year, int(deadline[5:7]), int(deadline[8:10]), title):
         return  # 원문에서 그 날짜 바로 앞(같은 문장)이나 제목에 그 연도가 있으면 그대로 믿음
     today = today or today_kst()
     month, day = int(deadline[5:7]), int(deadline[8:10])
@@ -524,6 +536,19 @@ def check_deadline_year(info: dict[str, str], source: str, today: date | None = 
     _add_note(info, f"(참고: 공고에 연도가 없어 마감일을 {guess.year}년으로 추정했어요. 원문에서 꼭 확인하세요.)")
 
 
+# '개인 또는 팀', '개인(1명) 또는 팀(최대 4명)', '개인/팀', '팀 또는 개인' 등
+_BOTH_TYPES = re.compile(
+    r"개인\s*(?:\([^)\n]{0,20}\))?\s*(?:또는|혹은|및|이나|/|·|,|&)\s*팀|"
+    r"팀\s*(?:\([^)\n]{0,20}\))?\s*(?:또는|혹은|및|이나|/|·|,|&)\s*개인"
+)
+
+
+def fix_participation_type(info: dict[str, str], body: str) -> None:
+    """원문에 개인과 팀이 함께 적혀 있으면 '개인 또는 팀'으로 (AI가 '팀'만 고르던 문제, 5차 평가)."""
+    if info.get("participation_type") in {"개인", "팀", NOT_STATED} and _BOTH_TYPES.search(body):
+        info["participation_type"] = "개인 또는 팀"
+
+
 def extract_info(title: str, body: str, url: str = "") -> dict[str, str]:
     """공고 제목과 본문에서 공모전 정보를 추출합니다."""
     if not body or not body.strip():
@@ -537,7 +562,8 @@ def extract_info(title: str, body: str, url: str = "") -> dict[str, str]:
         f"페이지 본문:\n<<<\n{body[:MAX_BODY_CHARS]}\n>>>"
     )
     info = _ask_model(user_prompt, body)
-    check_deadline_year(info, f"{title}\n{body}")
+    check_deadline_year(info, body, title=title)  # 페이지 제목이 없으면(붙여 넣은 글) 본문 첫 줄을 제목으로 봄
+    fix_participation_type(info, body)
 
     # 본문에 '공식 홈페이지'라고 표시된 줄의 URL은 확실한 값으로 반영
     homepage_urls = _find_labeled_urls(body, r"공식\s*홈페이지|주최사?\s*홈페이지")

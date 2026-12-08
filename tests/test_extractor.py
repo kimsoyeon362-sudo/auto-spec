@@ -267,3 +267,32 @@ def test_summary_keeps_hanja_money_units_and_drops_more_headings(monkeypatch):
     _fake_client(monkeypatch, summary="1등 상금은 1,000万원입니다.\n공모 개요, 응모 자격 및 심사 기준\n주제는 AI 활용 아이디어입니다.")
     info = extractor._ask_model("본문")
     assert info["summary"] == "1등 상금은 1,000만원입니다.\n주제는 AI 활용 아이디어입니다."
+
+
+def test_both_individual_and_team_is_kept():
+    """5차 평가: 원문이 '개인 또는 팀'인데 AI가 '팀'만 고르던 문제."""
+    for body in ["참가 형태: 개인 또는 팀(최대 4명)", "개인(1명) 또는 팀 참가 가능", "팀/개인 모두 가능"]:
+        info = fake_answer(participation_type="팀")
+        extractor.fix_participation_type(info, body)
+        assert info["participation_type"] == "개인 또는 팀", body
+    info = fake_answer(participation_type="팀")
+    extractor.fix_participation_type(info, "팀 단위로만 참가 (개인정보 및 팀원 명단 제출)")
+    assert info["participation_type"] == "팀"
+
+
+def test_pasted_text_title_year_and_past_event_dates():
+    """5차 평가: 붙여 넣은 글 첫 줄(제목)의 연도를 못 보고, 지난 대회 일정의 연도를 믿던 문제."""
+    from datetime import date
+    today = date(2026, 12, 8)
+    info = fake_answer(deadline="2027-01-31")
+    extractor.check_deadline_year(info, "\n[2027 청년 창업 아이디어 공모전]\n접수 마감 1월 31일\n지난 2025년 대회", today)
+    assert info["deadline"] == "2027-01-31" and info["other_conditions"] == NOT_STATED
+
+    info = fake_answer(deadline="2023-12-20")
+    extractor.check_deadline_year(info, "공모전\n지난 대회 2023. 11. 1. ~ 12. 20. 성료\n올해 접수 12월 20일까지", today)
+    assert info["deadline"] == "2026-12-20"
+
+
+def test_site_ad_links_are_dropped():
+    links = extractor._merge_links("https://linkareer.com/cover-letter/search\nhttps://www.insectcook.com", [], set())
+    assert links == "https://www.insectcook.com"

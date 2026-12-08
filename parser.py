@@ -71,9 +71,10 @@ RECOMMENDATION_HEADING_MAX = 25
 # 공고 본문이 끝나고 사이트가 붙인 영역(방문자 질문·팀원 모집 글·관심 사용자 등)이 시작되는 줄.
 # 예: 링커리어는 공고 바로 아래에 '허위·과장·오류 내용이 있다면 신고해주세요.' 뒤로 방문자 글을 붙임
 # → 그 글('4명이하의 팀원모집하여 … 신청이 가능할까요?')이 공고 조건으로 읽히지 않게 여기서 본문을 끝냄
+# 사이트만 쓰는 문구로만 판단함. 'Q&A'·'댓글' 한 단어는 공고 안 자주 묻는 질문 소제목일 수 있어 쓰지 않음
+# (5차 평가: 'Q&A' 소제목 뒤의 접수 마감·문의가 잘려 나갔음)
 SITE_AREA_START = re.compile(
-    r"내용이\s*있다면\s*신고|실시간\s*관심\s*현황|조회자가\s*많이\s*본|"
-    r"^담당자\s*Q\s*&\s*A|^(?:댓글|Q\s*&\s*A|질문\s*(?:과|&)?\s*답변)\s*\(?\d*\)?$",
+    r"내용이\s*있다면\s*신고해|실시간\s*관심\s*현황|조회자가\s*많이\s*본\s*공고|^담당자\s*Q\s*&\s*A\s*\(\d+\)$",
     re.IGNORECASE,
 )
 SITE_AREA_LINE_MAX = 40
@@ -520,6 +521,12 @@ def parse_html(html: str, page_url: str = "") -> tuple[str, str]:
                 body = candidate
         # 본문을 고른 뒤에 자름 (고르기 전에 자르면 페이지 전체가 짧아져 엉뚱한 영역이 뽑힘)
         body = _cut_site_area(body)
+        # 링커리어는 공고 기관을 본문 밖 제목 아래(h2.organization-name)에만 적는 경우가 많음
+        # → 본문에 '주최' 표기가 없을 때만 그 이름을 주최 줄로 붙여 AI·규칙이 쓰게 함 (5차 평가: 국토교통부 누락)
+        organization = soup.select_one("h2.organization-name")
+        org_name = organization.get_text(" ", strip=True) if organization else ""
+        if org_name and len(org_name) <= 40 and not re.search(r"주\s*최", body):
+            body = f"주최: {org_name}\n{body}"
 
         # 본문을 자바스크립트로 나중에 불러오는 사이트(예: 씽굿)는 HTML에 사이트 소개 문구(meta)만 있어서
         # 그걸 공고로 착각하게 됩니다. AI 비용을 쓰기 전에 알려 줍니다.

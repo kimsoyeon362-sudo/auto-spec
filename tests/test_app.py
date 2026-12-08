@@ -352,3 +352,25 @@ def test_visitor_who_cleared_examples_does_not_get_them_back(monkeypatch, tmp_pa
     at = run(AppTest.from_file(APP, default_timeout=60))
     run(at)
     assert not any(r.get("example") for r in at.session_state["saved"])
+
+
+def test_enter_to_analyze_hook_matches_toolbar():
+    """Enter로 분석은 components/clipboard가 '.st-key-toolbar_box' 안의 입력칸을 찾아 동작함.
+    입력칸을 감싼 칸 이름(key)이나 부품이 바뀌면 조용히 멈추므로 둘이 맞는지 확인."""
+    component = (ROOT / "components" / "clipboard" / "index.html").read_text(encoding="utf-8")
+    app_code = (ROOT / "app.py").read_text(encoding="utf-8")
+    assert ".st-key-toolbar_box" in component and 'key="toolbar_box"' in app_code
+    assert 'st.form("toolbar"' in app_code and "c_url.text_area(" in app_code  # Ctrl+Enter 제출은 form 안 text_area에서만
+    assert "_clipboard(" in app_code
+
+
+def test_applied_notice_is_not_counted_as_urgent():
+    """5차 평가: '지원 완료'로 바꾼 공고도 '마감 임박'에 세던 문제."""
+    from datetime import date, timedelta
+    soon = (date.today() + timedelta(days=3)).isoformat()
+    at = AppTest.from_file(APP, default_timeout=60)
+    at.session_state["saved"] = [record("a", "공모전 A", deadline=soon),
+                                 dict(record("b", "공모전 B", deadline=soon), status="지원 완료")]
+    run(at)
+    urgent = next(b for b in at.button if b.label.startswith("마감 임박"))
+    assert urgent.label.split()[-1] == "1", urgent.label

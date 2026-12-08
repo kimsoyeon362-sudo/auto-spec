@@ -885,7 +885,7 @@ def render_toolbar() -> None:
         c_url, c_btn = st.columns([9, 1.1], vertical_alignment="center")
         # 여러 줄 입력칸: 공고 글을 붙여 넣어도 줄바꿈이 남아야 AI와 규칙(연도 확인 등)이 문장을 구분할 수 있음
         # (한 줄 입력칸은 붙여 넣을 때 줄바꿈을 지워 '까지2023년'처럼 문장이 붙어 버렸음)
-        url_value = c_url.text_area("공고 URL", placeholder="공고 주소(https://…)를 넣고 Enter · 공고 글은 전체를 붙여 넣고 Ctrl+Enter 또는 분석",
+        url_value = c_url.text_area("공고 URL", placeholder="공고 주소(https://…)를 넣고 Enter, 또는 공고 글 전체를 붙여 넣고 분석",
                                     height=68, label_visibility="collapsed", key="notice_input")
         submitted = c_btn.form_submit_button("분석", type="primary", width="stretch", disabled=locked)
 
@@ -906,6 +906,7 @@ def render_toolbar() -> None:
     # 아래 상태 줄은 휴대폰에서 놓치기 쉬워서, 방금 생긴 오류는 입력칸 바로 아래에 한 번 더 보여 줌
     if ss.get("status_fresh"):
         ss.status_fresh = False
+        ss.error_inline = True  # 아래 상태 줄에는 같은 문장을 다시 쓰지 않음 (PC에서 두 번 보이던 문제)
         st.error(ss.status[0].replace("://", "\\://"))  # 'https://'가 링크로 바뀌지 않게 (마크다운 자동 링크 막기)
 
     if locked:
@@ -952,8 +953,8 @@ BOXES = ["전체", "마감 임박", "지원 예정", "지원 완료", "마감"]
 
 def in_box(record: dict, box: str) -> bool:
     days = days_left(record["info"].get("deadline"))
-    if box == "마감 임박":
-        return days is not None and 0 <= days <= 7
+    if box == "마감 임박":  # 이미 지원한 공고는 챙길 필요가 없어 빼고 셈
+        return days is not None and 0 <= days <= 7 and record.get("status") != "지원 완료"
     if box == "마감":
         return days is not None and days < 0
     if box in STATUSES:
@@ -1929,6 +1930,8 @@ def _render_detail(record: dict) -> None:
 # ── 하단 상태 표시줄 ──────────────────────────────────────
 def render_statusbar() -> None:
     text, error = ss.status
+    if error and ss.pop("error_inline", False):
+        text, error = "", False  # 방금 입력칸 아래에 크게 보여 준 오류
     css = "error" if error else ""
     st.markdown(
         f'<div class="statusbar"><span class="{css}">{esc(text)}</span>'
