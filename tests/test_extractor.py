@@ -5,6 +5,7 @@ from extractor import NOT_STATED, _fix_contradictions, find_urls
 
 def fake_answer(**overrides):
     info = {key: NOT_STATED for key in extractor.ContestInfo.model_fields}
+    info["evidence"] = {}
     info.update(overrides)
     return info
 
@@ -298,3 +299,30 @@ def test_pasted_text_title_year_and_past_event_dates():
 def test_site_ad_links_are_dropped():
     links = extractor._merge_links("https://linkareer.com/cover-letter/search\nhttps://www.insectcook.com", [], set())
     assert links == "https://www.insectcook.com"
+
+
+def test_evidence_kept_only_when_quote_is_really_in_source():
+    """AI가 낸 근거 문장을 코드가 원문과 대조: 띄어쓰기·기호 차이는 허용, 내용이 다르면 '확인 필요'("")."""
+    body = "접수 마감 : 1월 10일(금) 18시까지\n참가자격 - 전국 대학생  누구나\n시상: 대상 100만원"
+    info = fake_answer(deadline="2027-01-10", participant_eligibility="대학생", prize_details="대상 100만원",
+                       evidence={"deadline": "접수 마감: 1월 10일(금) 18시", "participant_eligibility": "전국 대학생 누구나",
+                                 "prize_details": "대상 200만원", "required_documents": "아무 문장"})
+    extractor.verify_evidence(info, body)
+    assert info["evidence"]["deadline"] == "접수 마감: 1월 10일(금) 18시"
+    assert info["evidence"]["participant_eligibility"] == "전국 대학생 누구나"
+    assert info["evidence"]["prize_details"] == ""  # 원문에 없는 금액 → 확인 필요
+    assert "required_documents" not in info["evidence"]  # 공고에 미기재 항목은 근거도 없음
+
+
+def test_deadline_evidence_must_contain_that_date():
+    body = "접수 기간: 1월 2일 ~ 1월 20일\n결과 발표: 2월 1일"
+    info = fake_answer(deadline="2027-01-20", evidence={"deadline": "결과 발표: 2월 1일"})
+    extractor.verify_evidence(info, body)
+    assert info["evidence"]["deadline"] == ""  # 원문에 있는 줄이지만 다른 날짜
+
+
+def test_extract_info_verifies_evidence(monkeypatch):
+    monkeypatch.setattr(extractor, "_ask_model", lambda content, body=None: fake_answer(
+        prize_details="대상 50만원", evidence={"prize_details": "대상(1팀): 50만원"}))
+    info = extractor.extract_info("제목", "시상 내역\n대상(1팀) : 50만 원\n")
+    assert info["evidence"] == {"prize_details": "대상(1팀): 50만원"}  # '50만 원' 띄어쓰기 차이는 같은 문장으로 봄

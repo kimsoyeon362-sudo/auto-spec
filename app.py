@@ -53,7 +53,7 @@ def load_secrets_to_env() -> None:
 load_secrets_to_env()
 
 from extractor import (  # noqa: E402
-    MAX_IMAGES, MIN_PASTED_TEXT, NOT_STATED, ExtractError, classify_input, extract_info, extract_info_from_images,
+    EVIDENCE_FIELDS, MAX_IMAGES, MIN_PASTED_TEXT, NOT_STATED, ExtractError, classify_input, extract_info, extract_info_from_images,
     find_urls,
 )
 from extractor import _fix_contradictions as fix_contradictions  # noqa: E402
@@ -681,6 +681,9 @@ def normalize_record(raw) -> dict | None:
     info = {key: (_as_text(raw["info"].get(key)) or NOT_STATED) for key in LABELS}
     if days_left(info["deadline"]) is None:
         info["deadline"] = NOT_STATED
+    evidence = raw["info"].get("evidence")
+    if isinstance(evidence, dict):
+        info["evidence"] = {k: _as_text(evidence[k]) for k in EVIDENCE_FIELDS if k in evidence}
     fix_contradictions(info)  # 예전에 저장한 공고에도 같은 모순 정리 규칙을 적용
     return {
         "id": _as_text(raw.get("id")) or uuid.uuid4().hex,
@@ -1394,6 +1397,7 @@ def render_summary(info: dict) -> None:
     else:
         due = "마감 " + info["deadline"].replace("-", ".")
         due += " · 마감됐어요" if days < 0 else " · 오늘 마감" if days == 0 else ""
+    unverified = evidence_of(info).get("deadline") == "" and days is not None
     eligibility = info.get("participant_eligibility")
     eligibility = " ".join(str(eligibility).split()) if has_value(eligibility) else "-"
     prize = info.get("prize_details")
@@ -1407,7 +1411,9 @@ def render_summary(info: dict) -> None:
     st.markdown(
         '<div class="summary">'
         f'<div class="cell main {deadline_state(days)}"><div class="label">남은 기간</div>'
-        f'<div class="dday" style="color:{fg}">{dday_text(days)}</div><div class="label" style="margin:0.2rem 0 0">{esc(due)}</div></div>'
+        f'<div class="dday" style="color:{fg}">{dday_text(days)}</div><div class="label" style="margin:0.2rem 0 0">{esc(due)}</div>'
+        + ('<div class="evidence warn" style="margin-top:0.3rem">원문에서 날짜 확인 필요</div>' if unverified else "")
+        + '</div>'
         + cell("상금", prize_summary(prize), prize_full)
         + cell("참가 방식", team_summary(info), team_summary(info))
         + cell("참가 대상", eligibility, eligibility)
@@ -1507,6 +1513,23 @@ def render_memo(record: dict) -> None:
                        on_change=save_memo, args=(record,))
 
 
+def evidence_of(info: dict) -> dict:
+    """원문 근거 {항목: 확인된 문장 또는 ""(확인 필요)}. 근거 기록이 없는 공고는 빈 dict."""
+    evidence = info.get("evidence")
+    return evidence if isinstance(evidence, dict) else {}
+
+
+def evidence_html(info: dict, key: str, label: str = "원문") -> str:
+    """원문 근거 한 줄. 근거 기록이 없는 항목(예전 공고·포스터·직접 고친 항목)은 아무것도 보이지 않음."""
+    evidence = evidence_of(info)
+    if key not in evidence or not has_value(info.get(key)):
+        return ""
+    quote = evidence[key]
+    if quote:
+        return f'<div class="evidence">{label} “{esc(quote)}”</div>'
+    return '<div class="evidence warn">확인 필요: 원문에서 이 내용을 찾지 못했어요. 공고 원문에서 확인하세요.</div>'
+
+
 def render_sections(info: dict) -> None:
     parts, shown_any = [], False
     for section, keys in SECTIONS:
@@ -1516,7 +1539,9 @@ def render_sections(info: dict) -> None:
         shown_any = True
         rows = "".join(
             f'<tr><td class="k">{LABELS[k]}</td>'
-            f'<td class="v">{link_lines_html(info[k]) if k in LINK_FIELDS else esc(info[k])}</td></tr>'
+            f'<td class="v">{link_lines_html(info[k]) if k in LINK_FIELDS else esc(info[k])}'
+            f'{evidence_html(info, k)}{evidence_html(info, "deadline", "마감일 원문") if k == "contest_period" else ""}'
+            '</td></tr>'
             for k in present
         )
         parts.append(f'<div class="box"><div class="section-title">{section}</div><table class="kv">{rows}</table></div>')
@@ -1564,6 +1589,10 @@ def render_edit_form(record: dict, info: dict) -> None:
         if values.get("deadline") and days_left(values["deadline"]) is None:
             st.error("마감일은 2026-12-31처럼 연-월-일 형식으로 입력하세요.")
             return
+        evidence = evidence_of(info)
+        for key in EVIDENCE_FIELDS:  # 직접 고친 항목은 AI 근거가 더는 맞지 않으므로 근거 표시를 뺌
+            if key in evidence and (values.get(key) or NOT_STATED) != info.get(key):
+                del evidence[key]
         info.update({k: (v or NOT_STATED) for k, v in values.items()})
         ss.editing = False
         ss.list_ver += 1
@@ -1680,7 +1709,8 @@ def _render_detail(record: dict) -> None:
     if not record.get("sample"):
         st.markdown(
             '<div class="ai-note">AI가 공고를 읽고 정리한 내용이라 틀릴 수 있어요. '
-            '마감일·참가 자격·제출 서류처럼 중요한 내용은 <b>공고 원문</b>에서 꼭 확인하세요. '
+            '중요한 항목 아래에는 근거가 된 <b>원문 문장</b>을 붙였고, 원문에서 찾지 못한 항목은 '
+            '<b>확인 필요</b>로 표시했어요. 그 항목은 <b>공고 원문</b>에서 꼭 확인하세요. '
             '틀린 부분은 <b>수정</b>으로 고칠 수 있어요.</div>',
             unsafe_allow_html=True,
         )

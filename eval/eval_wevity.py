@@ -162,6 +162,21 @@ def evaluate(url: str, real: bool = False) -> dict:
             "in_body": in_body, "seconds": round(seconds, 1)}
 
 
+def evidence_section(results: list[dict]) -> list[str]:
+    """원문 근거 확인이 틀린 답을 얼마나 걸러 내는지: 틀린 답에 '확인 필요'가 붙어야 쓸모가 있음."""
+    lines = ["", "## 원문 근거 확인 (앱의 '확인 필요' 표시)", "",
+             "| 항목 | 맞은 답 중 근거 확인됨 | 틀린 답 중 '확인 필요'로 걸러짐 |", "|---|---|---|"]
+    for field, key in [("마감일", "deadline"), ("1등 상금", "prize_details")]:
+        rows = [r for r in results if r["checks"][field] is not None
+                and key in (r["info"].get("evidence") or {})]  # 미기재로 둔 답은 근거 표시 대상이 아님
+        right = [r for r in rows if r["checks"][field]]
+        wrong = [r for r in rows if not r["checks"][field]]
+        right_ok = sum(1 for r in right if r["info"]["evidence"][key])
+        wrong_flag = sum(1 for r in wrong if not r["info"]["evidence"][key])
+        lines.append(f"| {field} | {right_ok}/{len(right)} | {wrong_flag}/{len(wrong)} |")
+    return lines
+
+
 def notice_list_section(results: list[dict], holdout: bool) -> list[str]:
     """보고서 끝에 측정한 공고 목록(과 holdout이면 뺀 공고 번호)을 남겨 저장소만 보고도 확인할 수 있게 합니다.
 
@@ -233,6 +248,7 @@ def main() -> None:
                 ai_value = r["info"][i_key].replace("\n", " / ")[:150]
                 lines.append(f"- **{r['title'][:45]}** · {field} (본문에 정답 {'있음' if r['in_body'][field] else '없음'})  \n"
                              f"  정답: `{r['answer'].get(a_key, '')}` → AI: `{ai_value}`")
+    lines += evidence_section(results)
     lines += notice_list_section(results, holdout)
     report = RESULT_DIR / f"{stamp}.md"
     report.write_text("\n".join(lines) + "\n", encoding="utf-8")

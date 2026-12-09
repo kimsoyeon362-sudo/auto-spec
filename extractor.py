@@ -29,6 +29,19 @@ NOISE_URL = re.compile(
 )
 
 
+EVIDENCE_FIELDS = ["deadline", "participant_eligibility", "prize_details", "required_documents"]
+EVIDENCE_HINT = "원문에서 이 항목의 근거가 되는 한 줄을 고치지 말고 그대로 복사(80자 이내). 원문에 없으면 빈 문자열"
+
+
+class Evidence(BaseModel):
+    """중요 항목의 원문 근거. 앱이 이 문장이 원문에 정말 있는지 다시 확인하고, 없으면 '확인 필요'로 표시합니다."""
+
+    deadline: str = Field(description="마감일 근거. " + EVIDENCE_HINT)
+    participant_eligibility: str = Field(description="참가 자격 근거. " + EVIDENCE_HINT)
+    prize_details: str = Field(description="시상 내역 근거. " + EVIDENCE_HINT)
+    required_documents: str = Field(description="제출 서류 근거. " + EVIDENCE_HINT)
+
+
 class ContestInfo(BaseModel):
     """공고에서 추출할 정보 형식. description은 스키마로 모델에 그대로 전달됩니다."""
 
@@ -83,6 +96,7 @@ class ContestInfo(BaseModel):
             "줄마다 줄바꿈, 각 40자 이내. 원문에 있는 내용만 쓰고, '참가 자격'처럼 소제목만 나열하지 말 것"
         )
     )
+    evidence: Evidence = Field(description="중요 항목 4개의 원문 근거 문장")
 
 
 class ExtractError(Exception):
@@ -245,7 +259,11 @@ def _ask_model(user_content, body: str | None = None) -> dict[str, str]:
     if result is None:
         raise ExtractError("AI가 정보를 정리하지 못했어요. 다시 시도해 주세요.")
 
-    info = {key: _unify_not_stated(_clean_value(v)) for key, v in result.model_dump().items()}
+    data = result.model_dump()
+    quotes = data.pop("evidence", None)
+    quotes = quotes if isinstance(quotes, dict) else {}
+    info = {key: _unify_not_stated(_clean_value(v)) for key, v in data.items()}
+    info["evidence"] = {k: str(quotes.get(k) or "").strip() for k in EVIDENCE_FIELDS}  # 확인 전 (extract_info에서 확인)
 
     # 마감일이 실제 날짜 형식이 아니면 접수 기간에서 다시 찾고, 그래도 없으면 미기재 (정렬·D-day 계산용)
     dates = period_dates(info.get("contest_period", ""), info.get("competition_name", ""))
@@ -453,6 +471,7 @@ def extract_info_from_images(title: str, images: list[tuple[str, bytes]], url: s
         content.append({"type": "input_image", "image_url": f"data:{mime};base64,{encoded}", "detail": "high"})
 
     info = _ask_model(content)
+    info.pop("evidence", None)  # 포스터는 확인할 원문 글이 없음 (대신 '포스터를 읽었다'는 안내를 붙임)
     # 포스터는 원문 글이 없어서 AI가 읽은 날짜를 확인할 근거가 사람이 쓴 페이지 제목뿐임
     # (AI 답으로 AI 답을 확인하지 않음) → 제목에 그 연도가 없으면 오늘 기준으로 보고 추정 표시
     check_deadline_year(info, "", title=title)
@@ -543,6 +562,46 @@ def fix_participation_type(info: dict[str, str], body: str) -> None:
         info["participation_type"] = "개인 또는 팀"
 
 
+_QUOTE_NOISE = re.compile(r"[\s\-–—·•*:：,.()（）\[\]「」『』\"'“”‘’>※○●■□▶▷☞✔️]+")
+MIN_QUOTE = 6  # 이보다 짧은 근거(예: '대상')는 어디에나 있을 수 있어 근거로 보지 않음
+
+
+def _squash_quote(text: str) -> str:
+    """띄어쓰기·기호 차이를 무시하고 비교하려고 글자만 남김."""
+    return _QUOTE_NOISE.sub("", text).lower()
+
+
+def _quote_supports(key: str, quote: str, value: str) -> bool:
+    """마감일 근거에는 그 월·일이 실제로 들어 있어야 함 (다른 날짜 줄을 근거로 대는 경우를 거름)."""
+    if key != "deadline":
+        return True
+    match = re.fullmatch(r"\d{4}-(\d{2})-(\d{2})", value)
+    if not match:
+        return False
+    month, day = int(match.group(1)), int(match.group(2))
+    return bool(re.search(rf"(?<!\d)0?{month}\s*(?:월|[./-])\s*0?{day}(?!\d)", quote))
+
+
+def verify_evidence(info: dict, body: str) -> None:
+    """AI가 낸 근거 문장이 원문에 정말 있는지 코드로 확인합니다 (AI 답을 AI로 확인하지 않음).
+
+    결과: info["evidence"][항목] = 원문에서 확인된 문장, 또는 "" (확인 필요).
+    항목 값이 '공고에 미기재'면 근거도 필요 없으니 지웁니다.
+    """
+    quotes = info.get("evidence")
+    quotes = quotes if isinstance(quotes, dict) else {}
+    source = _squash_quote(body)
+    checked = {}
+    for key in EVIDENCE_FIELDS:
+        if info.get(key, NOT_STATED) == NOT_STATED:
+            continue
+        quote = " ".join(str(quotes.get(key) or "").split()).strip("…. ")
+        squashed = _squash_quote(quote)
+        ok = len(squashed) >= MIN_QUOTE and squashed in source and _quote_supports(key, quote, info[key])
+        checked[key] = quote if ok else ""
+    info["evidence"] = checked
+
+
 def extract_info(title: str, body: str, url: str = "") -> dict[str, str]:
     """공고 제목과 본문에서 공모전 정보를 추출합니다."""
     if not body or not body.strip():
@@ -556,6 +615,7 @@ def extract_info(title: str, body: str, url: str = "") -> dict[str, str]:
         f"페이지 본문:\n<<<\n{body[:MAX_BODY_CHARS]}\n>>>"
     )
     info = _ask_model(user_prompt, body)
+    verify_evidence(info, body)  # 연도 보정 전 마감일로 확인 (근거 문장의 월·일은 보정해도 같음)
     check_deadline_year(info, body, title=title)  # 페이지 제목이 없으면(붙여 넣은 글) 본문 첫 줄을 제목으로 봄
     fix_participation_type(info, body)
 

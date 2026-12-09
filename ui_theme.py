@@ -320,6 +320,10 @@ PAGE_CSS = f"""
     .kv {{ width: 100%; border-collapse: collapse; margin: 0; }}
     .kv tr, .kv td {{ border: none !important; background: transparent !important; }}
     .kv td {{ vertical-align: top; padding: 0.3rem 0; color: {TEXT2}; font-size: 0.94rem; line-height: 1.6; }}
+    /* 원문 근거 한 줄 (확인됨: 회색 인용 / 확인 필요: 주황) */
+    .evidence {{ margin-top: 0.25rem; padding-left: 0.55rem; border-left: 2px solid {BORDER};
+        font-size: 0.8rem; line-height: 1.5; color: {MUTED}; }}
+    .evidence.warn {{ border-left-color: {SOON}; color: #B45309; }}
     .kv td.k {{ width: 130px; color: {MUTED}; font-size: 0.875rem; white-space: nowrap; padding-right: 1rem; }}
     .kv a {{ color: {LINK}; text-decoration: none; border-bottom: 1px solid {LINK}55; }}
 

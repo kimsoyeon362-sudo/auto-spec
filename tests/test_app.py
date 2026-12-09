@@ -434,3 +434,23 @@ def test_calendar_export_buttons():
     run(at)
     assert "달력 파일 받기 (.ics)" in [d.proto.label for d in at.get("download_button")]
     assert any("calendar.google.com" in b.proto.url for b in at.get("link_button"))
+
+
+def test_detail_shows_evidence_and_needs_check_and_edit_removes_it():
+    rec = record("a", "근거 공모전", participant_eligibility="대학생", prize_details="대상 100만원",
+                 evidence={"participant_eligibility": "전국 대학생 누구나", "prize_details": "", "deadline": ""})
+    at = AppTest.from_file(APP, default_timeout=60)
+    at.session_state["saved"] = [rec]
+    at.session_state["current"] = rec
+    run(at)
+    page = " ".join(m.value for m in at.markdown)
+    assert "원문 “전국 대학생 누구나”" in page
+    assert "확인 필요: 원문에서 이 내용을 찾지 못했어요" in page  # 시상 근거 없음
+    assert "원문에서 날짜 확인 필요" in page  # 마감일 근거 없음
+
+    run(button(at, "수정").click())
+    prize_box = next(t for t in at.text_area if t.value == "대상 100만원")
+    prize_box.input("대상 120만원")
+    run(next(b for b in at.button if b.label == "저장").click())
+    evidence = at.session_state["current"]["info"]["evidence"]
+    assert "prize_details" not in evidence and "participant_eligibility" in evidence
