@@ -30,16 +30,15 @@ NOISE_URL = re.compile(
 
 
 EVIDENCE_FIELDS = ["deadline", "participant_eligibility", "prize_details", "required_documents"]
-EVIDENCE_HINT = "원문에서 이 항목의 근거가 되는 한 줄을 고치지 말고 그대로 복사(80자 이내). 원문에 없으면 빈 문자열"
+EVIDENCE_SUFFIX = "_source_line"  # 예: deadline_source_line → 앱에서는 info["evidence"]["deadline"]
 
 
-class Evidence(BaseModel):
-    """중요 항목의 원문 근거. 앱이 이 문장이 원문에 정말 있는지 다시 확인하고, 없으면 '확인 필요'로 표시합니다."""
-
-    deadline: str = Field(description="마감일 근거. " + EVIDENCE_HINT)
-    participant_eligibility: str = Field(description="참가 자격 근거. " + EVIDENCE_HINT)
-    prize_details: str = Field(description="시상 내역 근거. " + EVIDENCE_HINT)
-    required_documents: str = Field(description="제출 서류 근거. " + EVIDENCE_HINT)
+def _source_line(what: str) -> str:
+    # 근거 줄을 값보다 먼저 쓰게 함(원문에서 줄을 찾은 뒤 값을 채우도록). 앱이 이 줄이 원문에 정말 있는지 다시 확인함
+    return Field(description=(
+        f"{what}을(를) 채우기 전에, 원문에서 그 근거가 되는 줄을 한 글자도 고치지 말고 그대로 복사(80자 이내, 가장 핵심 줄 하나). "
+        f"원문에 없으면 빈 문자열. 이 칸에는 '{NOT_STATED}'라고 쓰지 말 것"
+    ))
 
 
 class ContestInfo(BaseModel):
@@ -58,6 +57,7 @@ class ContestInfo(BaseModel):
     contact_organization: str = Field(
         description="문의처·운영사무국에 적힌 기관·회사 이름만(전화번호·이메일·담당자 이름 제외). 없으면 공고에 미기재"
     )
+    participant_eligibility_source_line: str = _source_line("참가 자격")
     participant_eligibility: str = Field(
         description="참가 대상, 연령, 학력, 지역 등 지원 자격. 선발·모집 인원(예: '25명 선발')도 여기에 함께 적기"
     )
@@ -71,13 +71,16 @@ class ContestInfo(BaseModel):
         )
     )
     contest_period: str = Field(description="접수·공모 기간. 원문 표현대로, 날짜와 시간 모두 포함")
+    deadline_source_line: str = _source_line("마감일")
     deadline: str = Field(
         description="접수 마감일을 YYYY-MM-DD 형식으로. 연도가 없거나 불명확하면 공고에 미기재"
     )
     major_schedule: str = Field(description="심사, 결과 발표, 시상식 등 공모 기간 외 일정")
     contest_topics: str = Field(description="공모 주제, 모집 분야")
+    prize_details_source_line: str = _source_line("시상 내역")
     prize_details: str = Field(description="총상금과 부문별 수상 내역. 항목마다 줄을 바꿔 모두 적기")
     submission_method: str = Field(description="온라인, 이메일, 우편 등 접수 방법과 제출처")
+    required_documents_source_line: str = _source_line("제출 서류")
     required_documents: str = Field(description="신청서, 작품 파일, 증빙 서류 등. 항목마다 줄 바꿈")
     contact_information: str = Field(description="문의 기관, 전화번호, 이메일")
     official_homepage: str = Field(description="원문이 공식 홈페이지라고 표시한 URL만")
@@ -96,7 +99,6 @@ class ContestInfo(BaseModel):
             "줄마다 줄바꿈, 각 40자 이내. 원문에 있는 내용만 쓰고, '참가 자격'처럼 소제목만 나열하지 말 것"
         )
     )
-    evidence: Evidence = Field(description="중요 항목 4개의 원문 근거 문장")
 
 
 class ExtractError(Exception):
@@ -106,6 +108,8 @@ class ExtractError(Exception):
 SYSTEM_PROMPT = f"""당신은 공모전 공고에서 정보를 추출합니다.
 - 원문에 실제로 적힌 내용만 사용하고, 추측하거나 외부 지식으로 채우지 마세요.
 - 찾지 못한 항목은 빈 문자열이 아니라 "{NOT_STATED}"라고 적으세요.
+- 단, 이름이 '_source_line'으로 끝나는 칸은 예외입니다: 바로 다음 항목의 근거가 되는 원문 줄을 글자 그대로 복사해 넣으세요
+  (예: '■ 지원 자격 - 국민 누구나'). 다음 항목을 원문에서 찾았다면 이 칸도 반드시 채우고, 정말 없을 때만 빈 문자열로 두세요.
 - 본문 끝까지 확인하고, 여러 수상 부문·제출 서류가 있으면 하나도 빼지 마세요.
 - 입력에 함께 주는 '가져온 페이지 URL'은 공식 홈페이지로 간주하지 마세요.
 - 숫자는 무엇을 세는지 확인하고 넣으세요. 특히 '선발 인원'(뽑는 사람 수)과 '팀 최대 인원'(한 팀의 구성원 수)은 다릅니다.
@@ -260,9 +264,10 @@ def _ask_model(user_content, body: str | None = None) -> dict[str, str]:
         raise ExtractError("AI가 정보를 정리하지 못했어요. 다시 시도해 주세요.")
 
     data = result.model_dump()
-    quotes = data.pop("evidence", None)
-    quotes = quotes if isinstance(quotes, dict) else {}
-    info = {key: _unify_not_stated(_clean_value(v)) for key, v in data.items()}
+    quotes = {k: data.pop(k + EVIDENCE_SUFFIX, "") for k in EVIDENCE_FIELDS}
+    given = data.pop("evidence", None)  # 시험에서 근거를 직접 넣는 경우
+    quotes.update(given if isinstance(given, dict) else {})
+    info ={key: _unify_not_stated(_clean_value(v)) for key, v in data.items()}
     info["evidence"] = {k: str(quotes.get(k) or "").strip() for k in EVIDENCE_FIELDS}  # 확인 전 (extract_info에서 확인)
 
     # 마감일이 실제 날짜 형식이 아니면 접수 기간에서 다시 찾고, 그래도 없으면 미기재 (정렬·D-day 계산용)
@@ -563,7 +568,7 @@ def fix_participation_type(info: dict[str, str], body: str) -> None:
 
 
 _QUOTE_NOISE = re.compile(r"[\s\-–—·•*:：,.()（）\[\]「」『』\"'“”‘’>※○●■□▶▷☞✔️]+")
-MIN_QUOTE = 6  # 이보다 짧은 근거(예: '대상')는 어디에나 있을 수 있어 근거로 보지 않음
+MIN_QUOTE = 4  # 기호·띄어쓰기를 뺀 글자 수. 이보다 짧은 근거(예: '대상')는 어디에나 있어 근거로 보지 않음 ('총 90만원'은 5자)
 
 
 def _squash_quote(text: str) -> str:
@@ -571,10 +576,18 @@ def _squash_quote(text: str) -> str:
     return _QUOTE_NOISE.sub("", text).lower()
 
 
+# 소제목에 흔한 낱말: 근거 문장과 값이 이 낱말만 겹치면 같은 내용이라고 보지 않음 ('■ 참가자격'만 복사한 경우)
+_HEADING_TOKENS = {"참가", "자격", "참가자격", "지원", "지원자격", "응모", "대상", "응모대상", "시상", "내역", "시상내역",
+                   "시상금", "상금", "제출", "서류", "제출서류", "접수", "기간", "접수기간", "마감", "모집", "공모전"}
+
+
 def _quote_supports(key: str, quote: str, value: str) -> bool:
-    """마감일 근거에는 그 월·일이 실제로 들어 있어야 함 (다른 날짜 줄을 근거로 대는 경우를 거름)."""
+    """근거 문장이 값과 같은 내용인지: 마감일은 그 월·일이 들어 있어야 하고(다른 날짜 줄을 거름),
+    나머지는 소제목 낱말이 아닌 낱말이나 숫자가 하나 이상 겹쳐야 함(소제목 줄만 복사한 경우를 거름)."""
     if key != "deadline":
-        return True
+        squashed = _squash_quote(quote)
+        tokens = {t for t in re.findall(r"[가-힣A-Za-z]{2,}|\d+", value.lower()) if t not in _HEADING_TOKENS}
+        return any(t in squashed for t in tokens)
     match = re.fullmatch(r"\d{4}-(\d{2})-(\d{2})", value)
     if not match:
         return False

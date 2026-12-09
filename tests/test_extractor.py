@@ -326,3 +326,18 @@ def test_extract_info_verifies_evidence(monkeypatch):
         prize_details="대상 50만원", evidence={"prize_details": "대상(1팀): 50만원"}))
     info = extractor.extract_info("제목", "시상 내역\n대상(1팀) : 50만 원\n")
     assert info["evidence"] == {"prize_details": "대상(1팀): 50만원"}  # '50만 원' 띄어쓰기 차이는 같은 문장으로 봄
+
+
+def test_heading_only_quote_is_not_evidence():
+    body = "■ 참가자격\nTrack 01 국민 누구나\n■ 시상내역\n대상 100만원"
+    info = fake_answer(participant_eligibility="국민 누구나", prize_details="대상 100만원",
+                       evidence={"participant_eligibility": "■ 참가자격", "prize_details": "■ 시상내역"})
+    extractor.verify_evidence(info, body)
+    assert info["evidence"] == {"participant_eligibility": "", "prize_details": ""}  # 소제목만 → 확인 필요
+
+
+def test_source_lines_from_model_become_evidence(monkeypatch):
+    _fake_client(monkeypatch, deadline="2027-01-10", deadline_source_line="마감: 2027. 1. 10.(일)")
+    info = extractor._ask_model("본문")
+    assert info["evidence"]["deadline"] == "마감: 2027. 1. 10.(일)"
+    assert "deadline_source_line" not in info  # 근거 칸은 항목 목록에 섞이지 않음
