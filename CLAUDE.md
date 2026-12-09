@@ -16,7 +16,7 @@
 | `app.py` | **웹 버전 (Streamlit) — 배포되는 메인 파일.** UI 작업은 거의 여기서 함 |
 | `fetcher.py` | URL 접속·HTML 가져오기 (자바스크립트로 그리는 사이트는 `fetch_rendered_text`로 외부 읽기 서비스 사용) (브라우저 헤더, 403 재시도, EUC-KR/cp949). **내부 주소 차단**(`_ensure_public_host`, 리다이렉트도 매번 확인). 중간 인증서 빠진 사이트 보완(`_context_with_missing_intermediate`, 검사는 그대로). 포스터 이미지 받기 `fetch_image` |
 | `parser.py` | HTML에서 제목·본문 추출. `ParseError` / 이미지로만 된 공고는 `ImageOnlyError`(`.images`) / 자바스크립트로 본문을 나중에 불러오는 사이트(씽굿·티핑)는 안내 문구로 `ParseError` |
-| `extractor.py` | OpenAI `responses.parse` + Pydantic `ContestInfo`로 18개 항목 추출(분야 `category`, 3줄 요약 `summary` 포함). `extract_info_from_images`(포스터), `_fix_contradictions`(AI 답 모순 정리), `NOT_STATED="공고에 미기재"` |
+| `extractor.py` | OpenAI `responses.parse` + Pydantic `ContestInfo`로 18개 항목 추출(중요 4항목은 바로 앞 `*_source_line` 칸에 원문 근거 줄도 받음 → `verify_evidence`가 원문과 대조해 `info["evidence"]`에 저장, 못 찾으면 "" = 확인 필요. 분야 `category`, 3줄 요약 `summary` 포함). `extract_info_from_images`(포스터), `_fix_contradictions`(AI 답 모순 정리), `NOT_STATED="공고에 미기재"` |
 | `storage.py` | **SQLite 저장** (`data/auto_spec.db`, 방문자별 `user_id`로 구분). 테이블 `records` (메모 칸 `memo` 포함, 옛 DB는 열 때 칸을 자동 추가) |
 | `ui_theme.py` | 색 상수와 화면 CSS(`PAGE_CSS`). 규칙 설명은 `DESIGN.md` |
 | `calendar_export.py` | 마감일 .ics 파일(하루 종일 일정 + 전날·당일 아침 알림)과 구글 캘린더 '일정 추가' 링크 |
