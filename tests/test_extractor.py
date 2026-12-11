@@ -341,3 +341,30 @@ def test_source_lines_from_model_become_evidence(monkeypatch):
     info = extractor._ask_model("본문")
     assert info["evidence"]["deadline"] == "마감: 2027. 1. 10.(일)"
     assert "deadline_source_line" not in info  # 근거 칸은 항목 목록에 섞이지 않음
+
+
+def test_host_written_as_sentence_or_title_bracket():
+    """12-11: '주최' 칸 없이 문장이나 이름 말머리로만 적힌 주최."""
+    from extractor import find_sentence_hosts, find_title_host
+    body = ("주최사를 소개해주세요\n대전정보문화산업진흥원은 대전 지역의 정보문화산업 진흥을 위해 설립된 기관으로,\n"
+            "충남콘텐츠진흥원, 청주시문화산업진흥재단과 함께 본 공모전을 공동 주최합니다.")
+    assert find_sentence_hosts(body) == "주최: 대전정보문화산업진흥원, 충남콘텐츠진흥원, 청주시문화산업진흥재단"
+    assert find_sentence_hosts("주최 측과 함께 진행합니다") == ""
+    assert find_title_host("[한국체육산업개발(주)] 공공데이터 활용 경진대회") == "한국체육산업개발(주)"
+    assert find_title_host("[대전] NEXT GEUMSAN 해커톤") == ""  # 지역 말머리는 기관 아님
+    assert find_title_host("[제3회] 매경 AI 광고 공모전") == ""
+
+
+def test_run_on_lists_are_split_into_items():
+    """12-11: 시상·일정·자격이 한 줄로 이어져 줄글처럼 보이던 것 → 항목으로 나눔."""
+    from extractor import list_items
+    assert list_items("총 상금 1,700만원 - 1위: 1,000만원, 2위: 500만원, 3위: 200만원") == \
+        ["총 상금 1,700만원", "1위: 1,000만원", "2위: 500만원", "3위: 200만원"]
+    assert list_items("Track 01 국민 누구나 (개인 참가) / Track 02 기업·대학") == ["Track 01 국민 누구나 (개인 참가)", "Track 02 기업·대학"]
+    assert list_items("• 접수: 12.1 • 발표: 12.20") == ["접수: 12.1", "발표: 12.20"]
+    # 이미 줄로 나뉜 목록은 쉼표로 더 쪼개지 않음
+    assert list_items("종합 대상 : 1팀, 현금 1,000만 원\n우수상 : 각 1팀") == ["종합 대상 : 1팀, 현금 1,000만 원", "우수상 : 각 1팀"]
+    # 숫자 없는 쉼표 나열, 한 덩어리 문장은 그대로
+    assert list_items("대학(원)생, 졸업생") == ["대학(원)생, 졸업생"]
+    assert list_items("국민 누구나") == ["국민 누구나"]
+    assert list_items("공고에 미기재") == []

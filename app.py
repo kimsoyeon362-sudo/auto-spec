@@ -54,13 +54,13 @@ load_secrets_to_env()
 
 from extractor import (  # noqa: E402
     EVIDENCE_FIELDS, MAX_IMAGES, MIN_PASTED_TEXT, NOT_STATED, ExtractError, classify_input, extract_info, extract_info_from_images,
-    find_urls,
+    find_urls, list_items, split_documents,
 )
 from extractor import _fix_contradictions as fix_contradictions  # noqa: E402
 from fetcher import fetch_html, fetch_image, fetch_rendered_text, normalize_url  # noqa: E402
 from parser import ImageOnlyError, ParseError, ScriptRenderedError, parse_html  # noqa: E402
 import storage  # noqa: E402  (SQLite 저장)
-from calendar_export import build_ics, google_calendar_url  # noqa: E402
+from calendar_export import WEEKDAYS, build_ics, day_off_reason, google_calendar_url, last_workday_before  # noqa: E402
 from ui_theme import (  # noqa: E402  색·CSS는 ui_theme.py (규칙은 DESIGN.md)
     PAGE_CSS, ACCENT, ACCENT_BG, MUTED, SUBTLE, URGENT, URGENT_BG, SOON, CLOSED,
 )
@@ -101,6 +101,9 @@ EDIT_SECTIONS = [("기본 정보", ["competition_name", "hosting_organization", 
 SINGLE_LINE = {"competition_name", "deadline", "participation_type", "max_team_members", "category"}
 SHOWN_ON_TOP = {"competition_name", "deadline", "category", "summary"}  # 상세 위쪽에 따로 보여 주는 항목
 LINK_FIELDS = {"official_homepage", "related_links"}
+# 여러 항목이 이어 쓰인 경우가 많은 칸: 화면에서 목록으로 나눠 보여 줌 (list_items)
+LIST_FIELDS = {"participant_eligibility", "major_schedule", "prize_details", "required_documents",
+               "other_conditions", "submission_method", "contact_information"}
 APPLY_WORDS = ("온라인 접수", "접수하기", "접수 페이지", "참가 신청", "참가신청", "신청하기", "지원하기", "apply")
 STEPS = ["페이지에 접속하는 중", "본문을 정리하는 중", "공고 정보를 추출하는 중"]
 
@@ -308,11 +311,24 @@ ss.setdefault("cal_day", None)        # 캘린더에서 누른 날짜 (다른 �
 if st.query_params.get("url"):
     ss.pending_url = pick_url(st.query_params.get("url"))
     st.query_params.clear()  # 새로고침할 때마다 다시 분석하지 않도록 주소창에서 지움
+# 팀원이 보낸 공유 링크: ?share=코드 → 그 공고를 열어 줌 (저장은 받은 사람이 직접 '저장'을 눌러서)
+if st.query_params.get("share"):
+    ss.pending_share = st.query_params.get("share")
+    st.query_params.clear()
 
 
-def set_status(text: str, error: bool = False) -> None:
+def set_status(text: str, error: bool = False, toast: bool = False) -> None:
     ss.status = (text, error)
     ss.status_fresh = error  # 오류는 다음 화면에서 입력칸 바로 아래에도 한 번 크게 보여 줌 (render_toolbar)
+    if toast:
+        ss.toast = text  # 저장·삭제·상태 변경은 화면 오른쪽 위 알림으로도 잠깐 보여 줌 (show_toast)
+
+
+def show_toast() -> None:
+    """set_status(toast=True)로 남긴 알림을 한 번 띄웁니다. st.rerun() 뒤에도 보이게 다음 화면에서 띄움."""
+    text = ss.pop("toast", None)
+    if text:
+        st.toast(text)
 
 
 def open_record(record: dict | None, clear_selection: bool = True) -> None:
@@ -333,11 +349,12 @@ def save_current() -> None:
     record["status"] = (existing or {}).get("status") or record.get("status") or STATUSES[0]
     if (existing or {}).get("memo") and not record.get("memo"):
         record["memo"] = existing["memo"]  # 같은 공고를 다시 분석해 저장해도 메모는 남김
+    record.pop("shared", None)  # 공유받은 공고도 저장하면 내 공고
     if existing:
         ss.saved.remove(existing)
     ss.saved.insert(0, record)
     ss.list_ver += 1
-    set_status("저장했어요." if not existing else "이미 저장된 공고라 새 내용으로 바꿨어요.")
+    set_status("저장했어요." if not existing else "이미 저장된 공고라 새 내용으로 바꿨어요.", toast=True)
 
 
 @st.dialog("공고 삭제")
@@ -348,7 +365,7 @@ def confirm_delete() -> None:
     if left.button("삭제", type="primary", width="stretch"):
         ss.saved = [r for r in ss.saved if r["id"] != record["id"]]
         open_record(None)
-        set_status("삭제했어요.")
+        set_status("삭제했어요.", toast=True)
         st.rerun()
     if right.button("취소", width="stretch"):
         st.rerun()
@@ -631,7 +648,7 @@ def render_card(record: dict) -> None:
     days = days_left(info.get("deadline"))
     selected = ss.current is not None and ss.current.get("id") == record["id"]
     org = info.get("hosting_organization")
-    due = info["deadline"].replace("-", ".") + " 마감" if days is not None else "마감일 확인 필요"
+    due = dot_date(info["deadline"]) + " 마감" if days is not None else "마감일 확인 필요"
     status = record.get("status", STATUSES[0])
     status_html = f'<span class="status s{STATUSES.index(status)}">{esc(status)}</span>' if status != STATUSES[0] else ""
     meta = []
@@ -693,6 +710,7 @@ def normalize_record(raw) -> dict | None:
         "status": raw.get("status") if raw.get("status") in STATUSES else STATUSES[0],
         **({"example": True, "source": _as_text(raw.get("source"))} if raw.get("example") else {}),
         **({"memo": _as_text(raw.get("memo"))[:storage.MEMO_MAX]} if _as_text(raw.get("memo")) else {}),
+        **({"docs_done": storage.clean_docs_done(raw.get("docs_done"))} if storage.clean_docs_done(raw.get("docs_done")) else {}),
         "info": info,
     }
 
@@ -981,49 +999,71 @@ def render_profile() -> None:
 
 
 def render_login_page() -> None:
+    # 왼쪽: 로그인·회원가입 카드 / 오른쪽: 로그인하면 좋은 점 (휴대폰에서는 위아래로 쌓임)
     with st.container(key="auth_wrap"):
-        st.markdown(
-            '<div class="page-title">auto-spec 계정</div>'
-            '<div class="muted small" style="margin:0.3rem 0 1rem">로그인하면 PC와 휴대폰 어디서든 같은 공고 목록을 볼 수 있어요. '
-            '이메일 없이 아이디와 비밀번호만 있으면 돼요.</div>',
-            unsafe_allow_html=True,
-        )
-        login_tab, signup_tab = st.tabs(["로그인", "회원가입"])
-        with login_tab, st.form("login_form", border=False):
-            username = st.text_input("아이디", key="login_id")
-            password = st.text_input("비밀번호", type="password", key="login_pw")
-            submitted = st.form_submit_button("로그인", type="primary", width="stretch")
-        if submitted:
-            # 실패 횟수는 이 접속(5회)과 서버 기록(아이디당 15분에 10회) 두 곳에서 셈 → 새로고침해도 초기화 안 됨
-            if ss.login_fails >= MAX_LOGIN_FAILS or storage.login_locked(username):
-                st.error("로그인을 너무 많이 실패했어요. 15분 뒤에 다시 시도해 주세요.")
-            elif storage.verify_login(username, password):
-                storage.clear_login_failures(username)
-                log_in(username.strip().lower())
-                st.rerun()
-            else:
-                ss.login_fails += 1
-                storage.record_login_failure(username)
-                st.error("아이디 또는 비밀번호가 맞지 않아요.")
+        form_col, side_col = st.columns([1.05, 1], gap="large")
+        with side_col:
+            st.markdown(AUTH_SIDE_HTML, unsafe_allow_html=True)
+        with form_col, st.container(key="reveal_authbox"):
+            _render_auth_forms()
 
-        with signup_tab, st.form("signup_form", border=False):
-            new_id = st.text_input("아이디", placeholder="영문 소문자·숫자·밑줄 4~20자", key="signup_id")
-            new_pw = st.text_input("비밀번호", type="password", placeholder="8자 이상", key="signup_pw")
-            new_pw2 = st.text_input("비밀번호 확인", type="password", key="signup_pw2")
-            created = st.form_submit_button("가입하기", type="primary", width="stretch")
-        if created:
-            if new_pw != new_pw2:
-                st.error("비밀번호 확인이 맞지 않아요.")
+
+AUTH_SIDE_HTML = (
+    '<div class="auth-side">'
+    '<div class="auth-side-title">로그인하면 좋은 점</div>'
+    '<div class="auth-point"><span class="num">01</span><div><b>어느 기기에서든 같은 보관함</b>'
+    '<p>PC에서 저장한 공고를 휴대폰에서도 그대로 볼 수 있어요.</p></div></div>'
+    '<div class="auth-point"><span class="num">02</span><div><b>진행 상태와 메모까지 함께</b>'
+    '<p>관심 · 지원 예정 · 지원 완료 상태와 내 메모가 계정에 같이 저장돼요.</p></div></div>'
+    '<div class="auth-point"><span class="num">03</span><div><b>이메일 없이 가입</b>'
+    '<p>아이디와 비밀번호만 있으면 돼요. 비밀번호는 알아볼 수 없게 바꿔서(해시) 저장해요.</p></div></div>'
+    '<div class="auth-side-note">로그인하지 않아도 저장한 공고는 이 브라우저에 남아요.</div>'
+    '</div>'
+)
+
+
+def _render_auth_forms() -> None:
+    st.markdown(
+        '<div class="auth-title">auto-spec 계정</div>'
+        '<div class="muted small" style="margin:0.25rem 0 0.6rem">로그인하거나 새 계정을 만드세요.</div>',
+        unsafe_allow_html=True,
+    )
+    login_tab, signup_tab = st.tabs(["로그인", "회원가입"])
+    with login_tab, st.form("login_form", border=False):
+        username = st.text_input("아이디", key="login_id")
+        password = st.text_input("비밀번호", type="password", key="login_pw")
+        submitted = st.form_submit_button("로그인", type="primary", width="stretch")
+    if submitted:
+        # 실패 횟수는 이 접속(5회)과 서버 기록(아이디당 15분에 10회) 두 곳에서 셈 → 새로고침해도 초기화 안 됨
+        if ss.login_fails >= MAX_LOGIN_FAILS or storage.login_locked(username):
+            st.error("로그인을 너무 많이 실패했어요. 15분 뒤에 다시 시도해 주세요.")
+        elif storage.verify_login(username, password):
+            storage.clear_login_failures(username)
+            log_in(username.strip().lower())
+            st.rerun()
+        else:
+            ss.login_fails += 1
+            storage.record_login_failure(username)
+            st.error("아이디 또는 비밀번호가 맞지 않아요.")
+
+    with signup_tab, st.form("signup_form", border=False):
+        new_id = st.text_input("아이디", placeholder="영문 소문자·숫자·밑줄 4~20자", key="signup_id")
+        new_pw = st.text_input("비밀번호", type="password", placeholder="8자 이상", key="signup_pw")
+        new_pw2 = st.text_input("비밀번호 확인", type="password", key="signup_pw2")
+        created = st.form_submit_button("가입하기", type="primary", width="stretch")
+    if created:
+        if new_pw != new_pw2:
+            st.error("비밀번호 확인이 맞지 않아요.")
+        else:
+            try:
+                storage.create_account(new_id, new_pw)
+            except storage.AccountError as error:
+                st.error(str(error))
             else:
-                try:
-                    storage.create_account(new_id, new_pw)
-                except storage.AccountError as error:
-                    st.error(str(error))
-                else:
-                    log_in(new_id.strip().lower())
-                    st.rerun()
-        if not storage.is_persistent():  # Turso를 쓰면 서버가 재시작돼도 계정이 남아서 안내 불필요
-            st.markdown(f'<div class="pilot-note">{esc(PILOT_NOTE)}</div>', unsafe_allow_html=True)
+                log_in(new_id.strip().lower())
+                st.rerun()
+    if not storage.is_persistent():  # Turso를 쓰면 서버가 재시작돼도 계정이 남아서 안내 불필요
+        st.markdown(f'<div class="pilot-note">{esc(PILOT_NOTE)}</div>', unsafe_allow_html=True)
 
 
 @st.dialog("계정 삭제")
@@ -1215,6 +1255,70 @@ def render_compare(records: list[dict]) -> None:
                 '지원하기 전에 공고 원문에서 꼭 확인하세요.</div>', unsafe_allow_html=True)
 
 
+def weekly_todos(records: list[dict]) -> dict:
+    """이번 주 할 일 요약: 7일 안에 마감되는데 아직 지원하지 않은 공고를 급한 순으로 (교안 5교시 현황 대시보드)."""
+    todos, upcoming = [], []
+    for record in records:
+        days = days_left(record["info"].get("deadline"))
+        if days is None or days < 0 or record.get("status") == "지원 완료":
+            continue
+        (todos if days <= 7 else upcoming).append((days, record))
+    todos.sort(key=lambda item: item[0])
+    upcoming.sort(key=lambda item: item[0])
+    return {
+        "todos": todos,
+        "today": sum(1 for days, _ in todos if days == 0),
+        "planned": sum(1 for _, r in todos if r.get("status") == "지원 예정"),
+        "next": upcoming[0] if upcoming else None,
+    }
+
+
+def todo_action(record: dict) -> str:
+    if record.get("status") != "지원 예정":
+        return "지원할지 정하기"
+    ready, total = docs_progress(record)
+    if total and ready == total:
+        return "서류 준비 완료 · 제출하기"
+    return f"서류 {ready}/{total} 준비" if total else "제출 준비"
+
+
+def render_weekly_brief() -> None:
+    brief = weekly_todos(ss.saved)
+    todos = brief["todos"]
+    with st.container(key="brief"):
+        if not todos:
+            nxt = brief["next"]
+            rest = (f' 다음 마감은 <b>{esc(shorten(contest_name(nxt[1]), 28))}</b> ({dday_text(nxt[0])})예요.'
+                    if nxt else "")
+            st.markdown(f'<div class="brief-head"><span class="brief-title">이번 주 할 일</span></div>'
+                        f'<div class="brief-empty">7일 안에 마감되는 공고가 없어요.{rest}</div>',
+                        unsafe_allow_html=True)
+            return
+        stats = [f"7일 안에 마감 <b>{len(todos)}</b>개"]
+        if brief["today"]:
+            stats.append(f'오늘 마감 <b class="urgent">{brief["today"]}</b>개')
+        if brief["planned"]:
+            stats.append(f"지원 예정 <b>{brief['planned']}</b>개")
+        st.markdown(f'<div class="brief-head"><span class="brief-title">이번 주 할 일</span>'
+                    f'<span class="brief-stats">{" · ".join(stats)}</span></div>', unsafe_allow_html=True)
+        for days, record in todos[:3]:
+            with st.container(key=f"todo_{record['id']}"):
+                st.markdown(
+                    f'<div class="todo-row">{badge_html(days)}'
+                    f'<span class="todo-name">{esc(shorten(contest_name(record), 36))}</span>'
+                    f'<span class="todo-action">{todo_action(record)}</span></div>',
+                    unsafe_allow_html=True)
+                if st.button("열기", key=f"todo_open_{record['id']}"):
+                    if ss.editing:
+                        set_status("수정 중에는 다른 공고를 열 수 없어요. 먼저 저장하거나 취소하세요.", error=True)
+                    else:
+                        open_record(record)
+                    st.rerun()
+        if len(todos) > 3:
+            st.markdown(f'<div class="brief-more">외 {len(todos) - 3}개는 왼쪽 \'마감 임박\'에서 볼 수 있어요.</div>',
+                        unsafe_allow_html=True)
+
+
 def render_archive() -> None:
     if not ss.saved or ss.show_home:
         render_welcome()
@@ -1239,6 +1343,9 @@ def render_archive() -> None:
             '마감이 지나면 "마감"으로 옮겨져요.</div>', unsafe_allow_html=True)
         with clear_col, st.container(key="clear_examples"):
             st.button("예시 지우기", width="stretch", on_click=clear_examples)
+
+    if ss.box == "전체" and not category and not query:
+        render_weekly_brief()
 
     records = sorted_records(query, ss.box, category)
     if view == "캘린더":
@@ -1357,12 +1464,14 @@ def render_calendar(records: list[dict]) -> None:
                     unsafe_allow_html=True)
     else:
         day_records = by_day.get(picked.day, [])
-        st.markdown(f'<div class="section-title" style="margin-top:1.2rem">'
-                    f'{picked.month}월 {picked.day}일 마감 {len(day_records)}개</div>', unsafe_allow_html=True)
-        if day_records:
-            render_grid(day_records)
-        else:
-            st.markdown('<p class="muted small">이 날 마감인 공고가 없어요.</p>', unsafe_allow_html=True)
+        # 날짜마다 다른 key: 다른 날을 누르면 새 상자로 그려져 나타나는 움직임(CSS reveal)이 다시 보임
+        with st.container(key=f"reveal_calday_{picked.isoformat()}"):
+            st.markdown(f'<div class="section-title" style="margin-top:1.2rem">'
+                        f'{picked.month}월 {picked.day}일 마감 {len(day_records)}개</div>', unsafe_allow_html=True)
+            if day_records:
+                render_grid(day_records)
+            else:
+                st.markdown('<p class="muted small">이 날 마감인 공고가 없어요.</p>', unsafe_allow_html=True)
     no_date = sum(1 for r in records if days_left(r["info"].get("deadline")) is None)
     if no_date:
         st.markdown(f'<p class="muted small">마감일이 없는 공고 {no_date}개는 달력에 표시되지 않아요.</p>',
@@ -1388,6 +1497,22 @@ def render_header(record: dict, info: dict) -> None:
     )
 
 
+def dot_date(iso: str) -> str:
+    """'2026-12-20' → '2026.12.20(일)' (요일까지 보여야 주말 마감이 바로 보임)."""
+    day = date.fromisoformat(iso)
+    return f"{iso.replace('-', '.')}({WEEKDAYS[day.weekday()]})"
+
+
+def holiday_note(iso: str) -> str:
+    """마감일이 주말·공휴일이면 '일요일 마감 · 문의·서류 발급은 12.18(금)까지' 안내. 평일이면 빈 문자열."""
+    day = date.fromisoformat(iso)
+    reason = day_off_reason(day)
+    if not reason:
+        return ""
+    prev = last_workday_before(day)
+    return f"{reason} 마감 · 주최 측 문의·서류 발급은 {prev.month}.{prev.day}({WEEKDAYS[prev.weekday()]})까지"
+
+
 def render_summary(info: dict) -> None:
     """제목 아래 요약 카드 4개: 마감 / 총상금 / 참가 방식 / 참가 대상."""
     days = days_left(info.get("deadline"))
@@ -1398,6 +1523,7 @@ def render_summary(info: dict) -> None:
         due = "마감 " + info["deadline"].replace("-", ".")
         due += " · 마감됐어요" if days < 0 else " · 오늘 마감" if days == 0 else ""
     unverified = evidence_of(info).get("deadline") == "" and days is not None
+    day_off = holiday_note(info["deadline"]) if days is not None and days >= 0 else ""
     eligibility = info.get("participant_eligibility")
     eligibility = " ".join(str(eligibility).split()) if has_value(eligibility) else "-"
     prize = info.get("prize_details")
@@ -1413,6 +1539,7 @@ def render_summary(info: dict) -> None:
         f'<div class="cell main {deadline_state(days)}"><div class="label">남은 기간</div>'
         f'<div class="dday" style="color:{fg}">{dday_text(days)}</div><div class="label" style="margin:0.2rem 0 0">{esc(due)}</div>'
         + ('<div class="evidence warn" style="margin-top:0.3rem">원문에서 날짜 확인 필요</div>' if unverified else "")
+        + (f'<div class="day-off">{esc(day_off)}</div>' if day_off else "")
         + '</div>'
         + cell("상금", prize_summary(prize), prize_full)
         + cell("참가 방식", team_summary(info), team_summary(info))
@@ -1434,9 +1561,11 @@ def render_actions(record: dict, info: dict) -> None:
         # 접수 버튼이 없을 때는 '공고 원문'이 가장 중요한 버튼이라 옅은 파란색으로 강조
         with next(left), st.container(key="act_origin_main" if not apply_url else "act_origin"):
             st.link_button("공고 원문 ↗", record["url"], width="stretch")
-    with next(left).popover("복사", width="stretch"):
-        st.caption("오른쪽 위 복사 아이콘을 누르세요.")
+    with next(left).popover("복사·공유", width="stretch"):
+        st.caption("정리 내용: 오른쪽 위 복사 아이콘을 누르세요.")
         st.code(copy_text(record), language=None)
+        if not record.get("sample"):
+            render_share(record)
     if deadline_date(record):
         with next(left).popover("달력", width="stretch", help="마감일을 구글 캘린더·휴대폰 달력에 추가"):
             render_calendar_export(record)
@@ -1457,6 +1586,59 @@ def render_actions(record: dict, info: dict) -> None:
         st.rerun()
 
 
+SHARE_LIMIT = 20  # 한 접속에서 만들 수 있는 공유 링크 수 (데이터베이스 보호)
+
+
+def share_url(code: str) -> str:
+    """지금 접속한 사이트 주소 + ?share=코드 (로컬이면 localhost, 배포면 streamlit.app 주소가 됨)."""
+    base = (st.context.url or "").split("?")[0].rstrip("/")
+    return f"{base}/?share={code}"
+
+
+def render_share(record: dict) -> None:
+    """팀원에게 보낼 링크: 공고 내용만 보내고 내 메모·서류 체크·진행 상태는 보내지 않음. 30일 동안 열림."""
+    st.markdown('<div class="small" style="font-weight:600;margin-top:0.4rem">팀원에게 링크로 보내기</div>'
+                f'<div class="small muted">링크를 받은 사람은 로그인 없이 이 정리 결과를 보고, 자기 보관함에 저장할 수 있어요. '
+                f'내 메모·서류 체크·진행 상태는 보내지 않아요. {storage.SHARE_DAYS}일 동안 열려요.</div>',
+                unsafe_allow_html=True)
+    key = f"share_code_{record.get('id') or record.get('url')}"
+    if ss.get(key):
+        st.code(share_url(ss[key]), language=None)
+        return
+    if st.button("공유 링크 만들기", key="make_share", width="stretch"):
+        if ss.get("share_count", 0) >= SHARE_LIMIT:
+            set_status(f"한 번 접속에 공유 링크는 {SHARE_LIMIT}개까지 만들 수 있어요.", error=True)
+        else:
+            try:
+                ss[key] = storage.create_share(record)
+                ss.share_count = ss.get("share_count", 0) + 1
+            except Exception as error:  # noqa: BLE001
+                set_status(f"공유 링크를 만들지 못했어요 ({type(error).__name__}). 잠시 후 다시 시도해 주세요.", error=True)
+        st.rerun()
+
+
+def open_pending_share() -> None:
+    """공유 링크로 들어온 경우 그 공고를 상세 화면으로 엶 (아직 저장 전이라 '저장' 버튼이 보임)."""
+    code = ss.pop("pending_share", None)
+    if not code:
+        return
+    shared = storage.load_share(code)
+    if not shared:
+        set_status("공유 링크가 없거나 기한(30일)이 지났어요. 보낸 사람에게 다시 요청해 주세요.", error=True)
+        return
+    record = normalize_record({**shared, "id": "tmp"})
+    if record is None:
+        set_status("공유 링크의 내용을 읽지 못했어요.", error=True)
+        return
+    record.pop("id")
+    if not re.match(r"https?://", record.get("url") or "", re.IGNORECASE):
+        record["url"] = ""  # 공유 내용은 남이 만든 것이라 'javascript:' 같은 주소는 버림 ('공고 원문' 버튼에 쓰임)
+    record["shared"] = True
+    open_record(record)
+    ss.show_home = False
+    set_status("팀원이 공유한 공고예요. 내 보관함에 넣으려면 '저장'을 누르세요.")
+
+
 def render_key_summary(info: dict) -> None:
     """AI가 정리한 3줄 요약."""
     summary = info.get("summary")
@@ -1473,7 +1655,7 @@ def render_key_summary(info: dict) -> None:
 
 def set_record_status(record: dict) -> None:
     record["status"] = ss.get(f"status_{record['id']}") or STATUSES[0]
-    set_status(f"'{record['status']}'(으)로 바꿨어요.")
+    set_status(f"'{record['status']}'(으)로 바꿨어요.", toast=True)
 
 
 def render_status_picker(record: dict) -> None:
@@ -1513,6 +1695,50 @@ def render_memo(record: dict) -> None:
                        on_change=save_memo, args=(record,))
 
 
+def doc_items(text) -> list[str]:
+    return split_documents(text)[:storage.DOCS_MAX]
+
+
+def docs_progress(record: dict) -> tuple[int, int]:
+    """(준비 마친 서류 수, 전체 서류 수). 서류 목록이 없으면 (0, 0)."""
+    items = doc_items(record["info"].get("required_documents"))
+    done = set(record.get("docs_done") or [])
+    return sum(1 for item in items if item in done), len(items)
+
+
+def toggle_doc(record: dict, item: str, key: str) -> None:
+    done = [d for d in (record.get("docs_done") or []) if d != item]
+    if ss.get(key):
+        done.append(item)
+    if done:
+        record["docs_done"] = done
+    else:
+        record.pop("docs_done", None)
+    ready, total = docs_progress(record)
+    set_status(f"제출 서류 {ready}/{total} 준비" + (" — 모두 준비했어요!" if ready == total else ""), toast=ready == total)
+
+
+def render_docs_checklist(record: dict) -> None:
+    """제출 서류를 체크 칸으로: 무엇을 준비했는지 공고마다 저장 (이번 주 할 일에도 'n/m' 표시)."""
+    if not record.get("id") or record.get("sample"):
+        return
+    items = doc_items(record["info"].get("required_documents"))
+    if not items:
+        return
+    ready, total = docs_progress(record)
+    done = set(record.get("docs_done") or [])
+    label_col, list_col = st.columns([1, 5])
+    label_col.markdown(f'<div class="muted small" style="margin-top:0.35rem">제출 서류<br>'
+                       f'<b class="docs-count{" all" if ready == total else ""}">{ready}/{total}</b> 준비</div>',
+                       unsafe_allow_html=True)
+    with list_col, st.container(key="docs_check"):
+        for i, item in enumerate(items):
+            key = f"doc_{record['id']}_{i}"
+            if key not in ss:
+                ss[key] = item in done
+            st.checkbox(item, key=key, on_change=toggle_doc, args=(record, item, key))
+
+
 def evidence_of(info: dict) -> dict:
     """원문 근거 {항목: 확인된 문장 또는 ""(확인 필요)}. 근거 기록이 없는 공고는 빈 dict."""
     evidence = info.get("evidence")
@@ -1530,6 +1756,18 @@ def evidence_html(info: dict, key: str, label: str = "원문") -> str:
     return '<div class="evidence warn">확인 필요: 원문에서 이 내용을 찾지 못했어요. 공고 원문에서 확인하세요.</div>'
 
 
+def value_html(key: str, value) -> str:
+    """항목 값: 여러 개가 이어 쓰였으면 목록으로, 'OO: 값'의 OO는 굵게. 하나뿐이면 글 그대로."""
+    items = list_items(value) if key in LIST_FIELDS else []
+    if len(items) < 2:
+        return esc(value)
+    rows = []
+    for item in items:
+        m = re.match(r"([^:：]{1,16})[:：]\s*(.+)", item)
+        rows.append(f"<li><b>{esc(m.group(1).strip())}</b> {esc(m.group(2))}</li>" if m else f"<li>{esc(item)}</li>")
+    return f'<ul class="vlist">{"".join(rows)}</ul>'
+
+
 def render_sections(info: dict) -> None:
     parts, shown_any = [], False
     for section, keys in SECTIONS:
@@ -1539,7 +1777,7 @@ def render_sections(info: dict) -> None:
         shown_any = True
         rows = "".join(
             f'<tr><td class="k">{LABELS[k]}</td>'
-            f'<td class="v">{link_lines_html(info[k]) if k in LINK_FIELDS else esc(info[k])}'
+            f'<td class="v">{link_lines_html(info[k]) if k in LINK_FIELDS else value_html(k, info[k])}'
             f'{evidence_html(info, k)}{evidence_html(info, "deadline", "마감일 원문") if k == "contest_period" else ""}'
             '</td></tr>'
             for k in present
@@ -1688,7 +1926,9 @@ def back_to_archive() -> None:
 
 
 def render_detail() -> None:
-    with st.container(key="detail_wrap"):  # 읽기 폭 860px (CSS)
+    # 공고마다 다른 key: 다른 공고를 열면 새 상자로 그려져 나타나는 움직임(CSS reveal)이 보임
+    rid = ss.current.get("id") or f"new{abs(hash(ss.current.get('url') or ''))}"
+    with st.container(key="detail_wrap"), st.container(key=f"reveal_detail_{rid}"):  # 읽기 폭 860px (CSS)
         _render_detail(ss.current)
 
 
@@ -1696,6 +1936,9 @@ def _render_detail(record: dict) -> None:
     info = record["info"]
     if not ss.editing:
         st.button("← 보관함으로" if ss.saved else "← 처음 화면으로", key="back", on_click=back_to_archive)
+    if record.get("shared") and not record.get("id"):
+        st.markdown('<div class="shared-note">팀원이 링크로 공유한 공고예요. 아래 <b>저장</b>을 누르면 내 보관함에 들어가요.</div>',
+                    unsafe_allow_html=True)
     render_header(record, info)
     if ss.editing:
         st.write("")
@@ -1705,6 +1948,7 @@ def _render_detail(record: dict) -> None:
     render_key_summary(info)
     render_actions(record, info)
     render_status_picker(record)
+    render_docs_checklist(record)
     render_memo(record)
     if not record.get("sample"):
         st.markdown(
@@ -1837,6 +2081,7 @@ def scroll_to_top_once() -> None:
 
 # ── 화면 조립 ────────────────────────────────────────────
 # 왼쪽: 사이드바(보관함 메뉴·공고 찾기) / 위: 고정 입력 줄 / 가운데: 보관함(카드·캘린더) 또는 공고 상세
+open_pending_share()
 render_sidebar()
 render_logo("main")
 render_toolbar()
@@ -1850,4 +2095,5 @@ elif ss.current is not None:
 else:
     render_archive()
 render_statusbar()
+show_toast()
 sync_browser_storage()

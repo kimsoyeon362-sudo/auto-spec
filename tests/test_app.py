@@ -72,6 +72,8 @@ def test_sidebar_menu_filters_by_status_and_status_is_saved():
     switch = next(w for w in at.get("button_group") if w.key == "status_b")
     run(switch.set_value("지원 완료"))
     assert next(r for r in at.session_state["saved"] if r["id"] == "b")["status"] == "지원 완료"
+    # 바꾼 결과는 화면 오른쪽 위 알림으로도 잠깐 보임
+    assert [t.value for t in at.toast] == ["'지원 완료'(으)로 바꿨어요."]
 
 
 def test_examples_load_and_can_be_cleared():
@@ -454,3 +456,88 @@ def test_detail_shows_evidence_and_needs_check_and_edit_removes_it():
     run(next(b for b in at.button if b.label == "저장").click())
     evidence = at.session_state["current"]["info"]["evidence"]
     assert "prize_details" not in evidence and "participant_eligibility" in evidence
+
+
+def test_weekly_brief_lists_this_weeks_todos_in_order():
+    """교안 5교시 현황 대시보드: 7일 안에 마감되는데 아직 지원 안 한 공고만, 급한 순으로."""
+    from datetime import date, timedelta
+    def due(n):
+        return (date.today() + timedelta(days=n)).isoformat()
+    at = AppTest.from_file(APP, default_timeout=60)
+    at.session_state["saved"] = [
+        dict(record("b", "공모전 B", deadline=due(5)), status="지원 예정"),
+        record("a", "공모전 A", deadline=due(2)),
+        dict(record("c", "공모전 C", deadline=due(3)), status="지원 완료"),  # 이미 지원 → 할 일 아님
+        record("d", "공모전 D", deadline=due(20)),  # 7일 넘게 남음
+        record("e", "공모전 E", deadline=due(-1)),  # 이미 마감
+    ]
+    run(at)
+    text = " ".join(m.value for m in at.markdown)
+    assert "이번 주 할 일" in text and "7일 안에 마감 <b>2</b>개" in text and "지원 예정 <b>1</b>개" in text
+    todo_keys = [b.key for b in at.button if (b.key or "").startswith("todo_open_")]
+    assert todo_keys == ["todo_open_a", "todo_open_b"]
+    assert "지원할지 정하기" in text and "제출 준비" in text
+
+    run(next(b for b in at.button if b.key == "todo_open_a").click())  # 줄을 누르면 그 공고가 열림
+    assert at.session_state["current"]["id"] == "a"
+
+
+def test_weekly_brief_shows_next_deadline_when_week_is_free():
+    from datetime import date, timedelta
+    at = AppTest.from_file(APP, default_timeout=60)
+    at.session_state["saved"] = [record("d", "공모전 D", deadline=(date.today() + timedelta(days=12)).isoformat())]
+    run(at)
+    text = " ".join(m.value for m in at.markdown)
+    assert "7일 안에 마감되는 공고가 없어요." in text and "공모전 D" in text and "D-12" in text
+
+
+def test_document_checklist_is_split_saved_and_shown_in_weekly_brief():
+    """12-11: 제출 서류를 체크 칸으로. 지원 예정 공고는 '이번 주 할 일'에 'n/m 준비'."""
+    from datetime import date, timedelta
+    from extractor import split_documents
+    assert split_documents("참가신청서, 기획서(PDF, HWP), 재학증명서") == ["참가신청서", "기획서(PDF, HWP)", "재학증명서"]
+    assert split_documents("- 참가신청서\n- 개인정보 동의서\n1) 작품 파일") == ["참가신청서", "개인정보 동의서", "작품 파일"]
+    assert split_documents("공고에 미기재") == []
+
+    soon = (date.today() + timedelta(days=3)).isoformat()
+    at = AppTest.from_file(APP, default_timeout=60)
+    rec = dict(record("a", "공모전 A", deadline=soon, required_documents="참가신청서, 기획서"), status="지원 예정")
+    at.session_state["saved"] = [rec]
+    run(at)
+    assert "서류 0/2 준비" in " ".join(m.value for m in at.markdown)
+    run(next(b for b in at.button if b.key == "todo_open_a").click())
+    boxes = [c for c in at.checkbox if (c.key or "").startswith("doc_a_")]
+    assert [c.label for c in boxes] == ["참가신청서", "기획서"]
+    run(boxes[0].check())
+    assert at.session_state["saved"][0]["docs_done"] == ["참가신청서"]
+    run(next(c for c in at.checkbox if c.key == "doc_a_1").check())
+    assert [t.value for t in at.toast][-1] == "제출 서류 2/2 준비 — 모두 준비했어요!"
+
+
+def test_share_link_opens_notice_for_teammate_who_can_save_it(monkeypatch, tmp_path):
+    """12-11: 공유 링크 → 받은 사람 화면에 공고가 열리고 '저장'으로 자기 보관함에 넣음. 메모는 안 감."""
+    import storage
+    monkeypatch.setenv("AUTO_SPEC_DB", str(tmp_path / "app.db"))
+    monkeypatch.delenv("TURSO_DATABASE_URL", raising=False)
+    at = AppTest.from_file(APP, default_timeout=60)
+    at.session_state["saved"] = [dict(record("a", "공모전 A"), memo="내 메모")]
+    run(at)
+    run(next(b for b in at.button if (b.key or "").startswith("open_a")).click())
+    run(next(b for b in at.button if b.key == "make_share").click())
+    link = next(c.value for c in at.code if "?share=" in c.value)
+    code = link.split("?share=")[1]
+
+    friend = AppTest.from_file(APP, default_timeout=60)
+    friend.query_params["share"] = code
+    run(friend)
+    assert friend.session_state["current"]["info"]["competition_name"] == "공모전 A"
+    assert "팀원이 링크로 공유한 공고예요." in " ".join(m.value for m in friend.markdown)
+    run(button(friend, "저장").click())
+    saved = friend.session_state["saved"]
+    assert [r["info"]["competition_name"] for r in saved] == ["공모전 A"]
+    assert "memo" not in saved[0] and "shared" not in saved[0]
+
+    bad = AppTest.from_file(APP, default_timeout=60)
+    bad.query_params["share"] = "abcdefghijkl"
+    run(bad)
+    assert bad.session_state["current"] is None

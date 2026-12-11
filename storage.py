@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS records (
     source    TEXT NOT NULL DEFAULT '',   -- 예시 공고를 가져온 사이트
     info      TEXT NOT NULL,              -- AI가 정리한 항목(JSON)
     memo      TEXT NOT NULL DEFAULT '',   -- 사용자가 남긴 메모 (예: 팀원 구함, 포트폴리오 준비)
+    docs_done TEXT NOT NULL DEFAULT '[]', -- 준비를 마친 제출 서류 이름 목록(JSON)
     PRIMARY KEY (user_id, id)
 );
 CREATE INDEX IF NOT EXISTS idx_records_user ON records (user_id, position);
@@ -72,6 +73,11 @@ CREATE TABLE IF NOT EXISTS login_failures (
     failed_at TEXT NOT NULL                -- 실패 시각 (UTC)
 );
 CREATE INDEX IF NOT EXISTS idx_login_failures ON login_failures (username, failed_at);
+CREATE TABLE IF NOT EXISTS shares (
+    code       TEXT PRIMARY KEY,           -- 공유 링크의 무작위 코드 (?share=코드)
+    record     TEXT NOT NULL,              -- 공유한 공고(JSON). 메모·진행 상태 같은 내 정보는 빼고 저장
+    created_at TEXT NOT NULL               -- 만든 시각 (UTC). SHARE_DAYS가 지나면 지움
+);
 """
 
 
@@ -112,6 +118,8 @@ def _connect():
         columns = [row[1] for row in conn.execute("PRAGMA table_info(records)").fetchall()]
         if "memo" not in columns:
             conn.execute("ALTER TABLE records ADD COLUMN memo TEXT NOT NULL DEFAULT ''")
+        if "docs_done" not in columns:  # 12-11 제출 서류 체크리스트
+            conn.execute("ALTER TABLE records ADD COLUMN docs_done TEXT NOT NULL DEFAULT '[]'")
         conn.commit()
         _schema_ready.add(target)
     return conn
@@ -143,18 +151,35 @@ def valid_guest_id(uid: str | None) -> bool:
     return isinstance(uid, str) and bool(GUEST_ID_PATTERN.fullmatch(uid))
 
 
+DOCS_MAX = 20  # 한 공고에서 체크할 수 있는 서류 수
+
+
+def _json_or_none(text):
+    try:
+        return json.loads(text) if text else None
+    except (TypeError, ValueError):
+        return None
+
+
+def clean_docs_done(value) -> list[str]:
+    """준비 마친 서류 목록을 글자 목록으로 정리 (파일·코드로 들어온 이상한 값은 버림)."""
+    if not isinstance(value, list):
+        return []
+    return list(dict.fromkeys(str(v)[:100] for v in value if isinstance(v, str) and v.strip()))[:DOCS_MAX]
+
+
 def load_records(user_id: str) -> list[dict]:
     """한 방문자가 저장한 공고를 저장 순서대로 돌려줍니다."""
     if not valid_user_id(user_id):
         return []
     with _lock, _db() as conn:
         rows = conn.execute(
-            "SELECT id, url, title, saved_at, status, example, source, info, memo "
+            "SELECT id, url, title, saved_at, status, example, source, info, memo, docs_done "
             "FROM records WHERE user_id = ? ORDER BY position",
             (user_id,),
         ).fetchall()
     records = []
-    for rid, url, title, saved_at, status, example, source, info, memo in rows:
+    for rid, url, title, saved_at, status, example, source, info, memo, docs_done in rows:
         try:
             info_dict = json.loads(info)
         except ValueError:
@@ -163,6 +188,9 @@ def load_records(user_id: str) -> list[dict]:
                   "status": status, "info": info_dict}
         if memo:
             record["memo"] = memo
+        done = clean_docs_done(_json_or_none(docs_done))
+        if done:
+            record["docs_done"] = done
         if example:
             record.update(example=True, source=source)
         records.append(record)
@@ -177,7 +205,8 @@ def replace_records(user_id: str, records: list[dict]) -> None:
     rows = [
         (user_id, str(r["id"]), position, r.get("url") or "", r.get("title") or "", r.get("saved_at"),
          r.get("status") or "관심", 1 if r.get("example") else 0, r.get("source") or "",
-         json.dumps(r.get("info") or {}, ensure_ascii=False), (r.get("memo") or "")[:MEMO_MAX])
+         json.dumps(r.get("info") or {}, ensure_ascii=False), (r.get("memo") or "")[:MEMO_MAX],
+         json.dumps(clean_docs_done(r.get("docs_done")), ensure_ascii=False))
         for position, r in enumerate(records)
         if r.get("id")
     ]
@@ -185,10 +214,43 @@ def replace_records(user_id: str, records: list[dict]) -> None:
         conn.execute("DELETE FROM records WHERE user_id = ?", (user_id,))
         conn.executemany(
             "INSERT OR REPLACE INTO records "
-            "(user_id, id, position, url, title, saved_at, status, example, source, info, memo) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "(user_id, id, position, url, title, saved_at, status, example, source, info, memo, docs_done) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             rows,
         )
+
+
+# ── 공유 링크 ───────────────────────────────────────────
+SHARE_DAYS = 30
+SHARE_CODE_PATTERN = re.compile(r"[A-Za-z0-9_-]{12}")
+SHARE_FIELDS = ("url", "title", "info")  # 팀원에게 보내는 것: 공고 내용만 (메모·서류 체크·진행 상태는 내 것)
+
+
+def create_share(record: dict) -> str:
+    """공고 하나를 공유 링크용으로 저장하고 코드를 돌려줍니다. 기한이 지난 공유는 이때 지웁니다."""
+    import secrets
+    code = secrets.token_urlsafe(9)  # 12자, 추측 불가
+    shared = {k: record.get(k) for k in SHARE_FIELDS}
+    now = datetime.now(timezone.utc)
+    with _lock, _db() as conn:
+        conn.execute("DELETE FROM shares WHERE created_at < ?", ((now - timedelta(days=SHARE_DAYS)).isoformat(),))
+        conn.execute("INSERT INTO shares (code, record, created_at) VALUES (?, ?, ?)",
+                     (code, json.dumps(shared, ensure_ascii=False), now.isoformat()))
+    return code
+
+
+def load_share(code: str | None) -> dict | None:
+    """공유 코드로 공고를 찾습니다. 형식이 틀리거나, 없거나, 기한이 지났으면 None."""
+    if not isinstance(code, str) or not SHARE_CODE_PATTERN.fullmatch(code):
+        return None
+    with _lock, _db() as conn:
+        row = conn.execute("SELECT record, created_at FROM shares WHERE code = ?", (code,)).fetchone()
+    if not row:
+        return None
+    if datetime.fromisoformat(row[1]) < datetime.now(timezone.utc) - timedelta(days=SHARE_DAYS):
+        return None
+    shared = _json_or_none(row[0])
+    return shared if isinstance(shared, dict) and isinstance(shared.get("info"), dict) else None
 
 
 # ── 계정 ────────────────────────────────────────────────

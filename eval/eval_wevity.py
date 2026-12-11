@@ -5,7 +5,7 @@ AI에는 그 칸을 뺀 본문만 넘겨서 같은 값을 찾아내는지 비교
 (정리된 칸이 없는 다른 사이트·붙여 넣은 글과 같은 조건)
 
 실행:  python eval/eval_wevity.py [공고 수, 기본 15] [--real] [--holdout]
-       --holdout: 규칙을 고칠 때 쓰지 않은 공고(목록 2~4쪽)로 평가
+       --holdout: 지금까지 한 번도 측정하지 않은 공고(목록 2~4쪽)로 평가
        --real: 정리 칸을 지우지 않고 실제 사이트와 똑같이 페이지 전체를 AI에 전달 (실제 사용 정확도)
 결과:  eval/results/ 에 날짜별 마크다운 보고서 (OpenAI API 요금이 조금 듭니다)
 """
@@ -34,11 +34,18 @@ RESULT_DIR = Path(__file__).resolve().parent / "results"
 
 # ---------- 공고 모으기 ----------
 def used_notice_ids() -> set[str]:
-    """지금까지 규칙 수정용으로 측정한 공고 번호 (holdout이 아닌 결과 파일들)."""
+    """지금까지 측정한 모든 공고 번호.
+
+    holdout 결과도 틀린 항목을 보고 규칙을 고치면(12-11 주최 규칙) 더는 '처음 보는 공고'가 아니라서 함께 뺍니다.
+    결과 JSON은 저장소에 올리지 않으므로, 보고서(.md)의 '측정한 공고' 목록에서도 번호를 읽습니다.
+    """
     ids = set()
     for path in RESULT_DIR.glob("*.json"):
-        if "holdout" not in path.name:
-            ids |= {m for r in json.loads(path.read_text(encoding="utf-8")) for m in re.findall(r"ix=(\d+)", r["url"])}
+        ids |= {m for r in json.loads(path.read_text(encoding="utf-8")) for m in re.findall(r"ix=(\d+)", r["url"])}
+    for path in RESULT_DIR.glob("*.md"):
+        ids |= set(re.findall(r"^- (\d{5,}) ·", path.read_text(encoding="utf-8"), re.MULTILINE))
+        ids |= {n for line in re.findall(r"^\d{5,}(?:, \d{5,})*$", path.read_text(encoding="utf-8"), re.MULTILINE)
+                for n in line.split(", ")}
     return ids
 
 
@@ -101,12 +108,21 @@ def money_values(text: str) -> set[int]:
     return values
 
 
+def _host_norm(text: str) -> str:
+    """기관 이름 비교용: 끝의 '외'·'등'을 떼고, '전남대학교'와 '전남대'처럼 줄여 쓴 이름을 같게 봄 (12-11 채점 보완)."""
+    text = re.sub(r"\s*(?:외|등)(?:\s*\d+\s*(?:곳|개\s*기관))?\s*$", "", text.strip())
+    return _norm(text).replace("대학교", "대")
+
+
+def host_parts(answer: str) -> list[str]:
+    return [p for p in re.split(r"[,/·|]", answer or "") if _host_norm(p)]
+
+
 def check_host(answer: str, ai: str) -> bool | None:
     if not answer:
         return None
-    parts = [p for p in re.split(r"[,/·|]", answer) if _norm(p)]
-    ai_n = _norm(ai)
-    return any(_norm(p) in ai_n or ai_n in _norm(p) for p in parts) if ai != NOT_STATED else False
+    ai_n = _host_norm(ai)
+    return any(_host_norm(p) in ai_n or ai_n in _host_norm(p) for p in host_parts(answer)) if ai != NOT_STATED else False
 
 
 def check_deadline(answer: str, ai: str) -> bool | None:
@@ -151,7 +167,7 @@ def evaluate(url: str, real: bool = False) -> dict:
     }
     # 정답 값이 본문에 아예 없으면 AI가 맞힐 수 없으므로 따로 표시
     in_body = {
-        "주최": bool(answer.get("주최/주관")) and any(_norm(p) in _norm(body) for p in re.split(r"[,/·]", answer["주최/주관"]) if _norm(p)),
+        "주최": bool(answer.get("주최/주관")) and any(_host_norm(p) in _host_norm(body) for p in host_parts(answer["주최/주관"])),
         "마감일": bool(re.findall(r"\d{4}-\d{2}-\d{2}", answer.get("접수기간", ""))),
         "1등 상금": bool(money_values(answer.get("1등 상금", "")) & money_values(body)),
         # 이메일 주소(@도메인)에만 나온 경우는 홈페이지가 본문에 있는 것으로 치지 않음

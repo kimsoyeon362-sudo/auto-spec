@@ -59,7 +59,7 @@ class ContestInfo(BaseModel):
     )
     participant_eligibility_source_line: str = _source_line("참가 자격")
     participant_eligibility: str = Field(
-        description="참가 대상, 연령, 학력, 지역 등 지원 자격. 선발·모집 인원(예: '25명 선발')도 여기에 함께 적기"
+        description="참가 대상, 연령, 학력, 지역 등 지원 자격. 선발·모집 인원(예: '25명 선발')도 여기에 함께 적기. 조건이 여러 개면 한 줄에 하나씩"
     )
     participation_type: PARTICIPATION_TYPES = Field(
         description="원문에 개인/팀이 명시된 경우에만 선택. 자격 문구로 추측 금지"
@@ -75,17 +75,17 @@ class ContestInfo(BaseModel):
     deadline: str = Field(
         description="접수 마감일을 YYYY-MM-DD 형식으로. 연도가 없거나 불명확하면 공고에 미기재"
     )
-    major_schedule: str = Field(description="심사, 결과 발표, 시상식 등 공모 기간 외 일정")
+    major_schedule: str = Field(description="심사, 결과 발표, 시상식 등 공모 기간 외 일정. 한 줄에 하나씩 '단계: 날짜'")
     contest_topics: str = Field(description="공모 주제, 모집 분야")
     prize_details_source_line: str = _source_line("시상 내역")
-    prize_details: str = Field(description="총상금과 부문별 수상 내역. 항목마다 줄을 바꿔 모두 적기")
+    prize_details: str = Field(description="총상금과 부문별 수상 내역. 한 줄에 상 하나씩 '상 이름: 금액(수)'로, 첫 줄은 총상금(있으면)")
     submission_method: str = Field(description="온라인, 이메일, 우편 등 접수 방법과 제출처")
     required_documents_source_line: str = _source_line("제출 서류")
     required_documents: str = Field(description="신청서, 작품 파일, 증빙 서류 등. 항목마다 줄 바꿈")
     contact_information: str = Field(description="문의 기관, 전화번호, 이메일")
     official_homepage: str = Field(description="원문이 공식 홈페이지라고 표시한 URL만")
     related_links: str = Field(description="접수·신청·양식·첨부파일 URL. 한 줄에 하나씩")
-    other_conditions: str = Field(description="저작권, 제출 규격, 유의 사항 등 기타 조건")
+    other_conditions: str = Field(description="저작권, 제출 규격, 유의 사항 등 기타 조건. 한 줄에 하나씩")
     category: str = Field(
         description=(
             "공모 분야를 반드시 다음 목록에서만 1~2개 골라 쉼표로 적기(사이트 분류명 그대로 쓰지 말 것, 미기재 금지): "
@@ -111,6 +111,7 @@ SYSTEM_PROMPT = f"""당신은 공모전 공고에서 정보를 추출합니다.
 - 단, 이름이 '_source_line'으로 끝나는 칸은 예외입니다: 바로 다음 항목의 근거가 되는 원문 줄을 글자 그대로 복사해 넣으세요
   (예: '■ 지원 자격 - 국민 누구나'). 다음 항목을 원문에서 찾았다면 이 칸도 반드시 채우고, 정말 없을 때만 빈 문자열로 두세요.
 - 본문 끝까지 확인하고, 여러 수상 부문·제출 서류가 있으면 하나도 빼지 마세요.
+- 여러 개가 나열되는 항목(자격·일정·시상·서류·유의 사항)은 쉼표나 ' / '로 이어 쓰지 말고 줄을 바꿔 한 줄에 하나씩 적으세요.
 - 입력에 함께 주는 '가져온 페이지 URL'은 공식 홈페이지로 간주하지 마세요.
 - 숫자는 무엇을 세는지 확인하고 넣으세요. 특히 '선발 인원'(뽑는 사람 수)과 '팀 최대 인원'(한 팀의 구성원 수)은 다릅니다.
 - 항목끼리 앞뒤가 맞는지 마지막에 확인하세요(예: 개인 참가만 가능한데 팀 인원이 적혀 있으면 안 됨).
@@ -222,6 +223,61 @@ def find_labeled_hosts(body: str) -> str:
     return " / ".join(parts)
 
 
+def list_items(text) -> list[str]:
+    """한 줄로 이어 쓴 목록을 항목으로 나눕니다 (화면에서 줄글 대신 목록으로 보여 주기용, 12-11).
+
+    순서: 줄바꿈 → '•'·'▶' 같은 글머리 → ' / ' → ' - ' → 숫자가 든 항목끼리의 ', '
+    (예: '총 상금 1,700만원 - 1위: 1,000만원, 2위: 500만원' → ['총 상금 1,700만원', '1위: 1,000만원', '2위: 500만원'])
+    나눌 게 없으면 한 덩어리 그대로 돌려줍니다. '1,700'처럼 띄어 쓰지 않은 쉼표는 나누지 않음.
+    """
+    if not text or str(text).strip() in ("", NOT_STATED):
+        return []
+
+    def clean(piece: str) -> str:
+        return re.sub(r"^\s*(?:[-•·*▪◦○●■□▶▷※]|\d+[.)](?!\d)|[①-⑳])\s*", "", piece).strip(" .")
+
+    def split_commas(piece: str) -> list[str]:
+        parts = [p for p in re.split(r",\s+(?![^()（）]*[)）])", piece) if p.strip()]
+        if len(parts) >= 2 and all(re.search(r"\d", p) for p in parts):
+            return parts
+        return [piece]
+
+    pieces = [line for line in str(text).splitlines() if line.strip()]
+    one_line = len(pieces) == 1  # 이미 줄로 나눠 적은 목록은 쉼표로 더 쪼개지 않음 ('대상: 1팀, 현금 100만 원'이 갈라짐)
+    if one_line:
+        one = pieces[0]
+        for pattern in (r"\s*[•▶▷■●]\s*", r"\s+/\s+", r"\s+-\s+"):
+            parts = [p for p in re.split(pattern, one) if p.strip()]
+            if len(parts) >= 2:
+                pieces = parts
+                break
+    items = []
+    for piece in pieces:
+        for part in (split_commas(piece) if one_line else [piece]):
+            item = clean(part)
+            if len(item) >= 2:
+                items.append(item)
+    return items
+
+
+def split_documents(text) -> list[str]:
+    """제출 서류 칸을 체크할 서류 하나하나로 나눕니다.
+
+    줄마다 적힌 목록('- 참가신청서')은 줄로, 한 줄짜리('참가신청서, 기획서(PDF 또는 HWP)')는 쉼표로 나눔.
+    괄호 안 쉼표('PDF, HWP')는 나누지 않음.
+    """
+    if not text or str(text).strip() in ("", NOT_STATED):
+        return []
+    lines = [line for line in str(text).splitlines() if line.strip()]
+    pieces = lines if len(lines) > 1 else re.split(r"[,，、;](?![^()（）]*[)）])", lines[0] if lines else "")
+    items = []
+    for piece in pieces:
+        item = re.sub(r"^\s*(?:[-•·*▪◦○●■□※]|\d+[.)]|[①-⑳])\s*", "", piece).strip(" .")
+        if 2 <= len(item) <= 80 and item not in items:
+            items.append(item)
+    return items
+
+
 def _merge_links(current: str, extra: list[str], exclude: set[str]) -> str:
     """기존 링크 목록에 새 URL을 줄 단위로 비교해 추가합니다."""
     existing = [] if current == NOT_STATED else [
@@ -307,6 +363,43 @@ def _clean_summary(info: dict[str, str]) -> None:
     info["summary"] = "\n".join(lines) if lines else NOT_STATED
 
 
+# 기관 이름 끝말: 이걸로 끝나야 기관으로 봄 ('[대전]', '[제3회]' 같은 말머리는 기관이 아님)
+_ORG_END = (r"(?:\(주\)|㈜|주식회사|공사|공단|재단|진흥원|협회|학회|센터|대학교|대학|연구원|연구소|은행|그룹|"
+            r"위원회|시청|도청|구청|군청|교육청|[가-힣]{2,}(?:부|청|처|시|도|군|구))")
+
+
+def find_title_host(name: str) -> str:
+    """공모전 이름 맨 앞 말머리 '[한국체육산업개발(주)] …'에 적힌 기관."""
+    m = re.match(r"\s*\[([^\]]{2,30})\]", name or "")
+    if m and re.search(_ORG_END + r"$", m.group(1).strip()):
+        return m.group(1).strip()
+    return ""
+
+
+def find_sentence_hosts(body: str) -> str:
+    """'주최'라는 칸 대신 문장으로 적힌 주최를 찾습니다 (위비티 '주최사 1문 1답' 등).
+
+    - 'A은 …' : '주최사를 소개해주세요' 바로 다음 줄의 주어
+    - 'A, B과 함께 본 공모전을 공동 주최합니다' : '함께' 앞에 나열된 기관
+    기관 이름 끝말(_ORG_END)로 끝나는 것만 씁니다.
+    """
+    names: list[str] = []
+    lines = [line.strip() for line in (body or "").splitlines() if line.strip()]
+    for i, line in enumerate(lines):
+        if re.search(r"주최사를\s*소개", line) and i + 1 < len(lines):
+            m = re.match(r"(?:[-•·]\s*)?([^\s,]{2,30}?)(?:은|는|이|가)\s", lines[i + 1])
+            if m and re.search(_ORG_END + r"$", m.group(1)):
+                names.append(m.group(1))
+        if re.search(r"함께\s*(?:본\s*)?(?:공모전|대회|행사|사업)?[을를]?\s*(?:공동\s*)?주최", line):
+            before = re.split(r"[과와]\s*함께", line)[0]
+            for part in re.split(r"[,，、]\s*|\s+및\s+", before):
+                part = part.strip()
+                if re.fullmatch(r"[가-힣A-Za-z0-9()㈜]{2,30}", part) and re.search(_ORG_END + r"$", part):
+                    names.append(part)
+    names = list(dict.fromkeys(names))
+    return f"주최: {', '.join(names[:3])}" if names else ""
+
+
 # 공모전 정보 사이트 이름: 주최로 쓰면 안 됨 (공고를 모아 올린 곳일 뿐)
 SITE_NAMES = re.compile(
     r"위비티|wevity|링커리어|linkareer|캠퍼스픽|campuspick|요즘것들|씽굿|thinkcontest|씽유|콘테스트코리아|올콘|allcon|"
@@ -332,14 +425,18 @@ def _fill_host(info: dict[str, str], body: str | None = None) -> None:
             if not all(_squash(n) in _squash(info.get("hosting_organization", "")) for n in names):
                 info["hosting_organization"] = labeled
             return
-        info["hosting_organization"] = NOT_STATED
+        # '주최' 칸은 없지만 문장('…과 함께 공동 주최합니다')이나 이름 말머리('[OO(주)]')에 적힌 경우
+        title_host = find_title_host(info.get("competition_name", ""))
+        written = find_sentence_hosts(body) or (f"주최: {title_host}" if title_host else "")
+        info["hosting_organization"] = written or NOT_STATED
     if info.get("hosting_organization", NOT_STATED) != NOT_STATED:
         return
     name = info.get("competition_name", "")
     title = _squash(name)
     # 'OO시장배', '㈜OO 공모전'처럼 이름에서 규칙으로 바로 알 수 있는 기관
     cup = re.search(r"([가-힣]{1,6}?)(시장|도지사|군수|구청장)배", name)
-    company = re.search(r"(?:㈜|\(주\)|주식회사)\s*([가-힣A-Za-z0-9]{2,20})", name)
+    company = (re.search(r"(?:㈜|\(주\)|주식회사)\s*([가-힣A-Za-z0-9]{2,20})", name)
+               or re.search(r"[가-힣A-Za-z0-9]{2,20}\s*(?:\(주\)|㈜)", name))
     # 공고를 올린 사이트 이름(예: 링커리어 페이지의 '담당자: 링커리어')은 주최가 아님
     generic_contact = (re.fullmatch(r"(공모전\s*)?(주최|주관|운영)\s*(팀|측|사무국)?|.*\?$", contact.strip())
                        or SITE_NAMES.search(contact))
@@ -631,6 +728,11 @@ def extract_info(title: str, body: str, url: str = "") -> dict[str, str]:
     verify_evidence(info, body)  # 연도 보정 전 마감일로 확인 (근거 문장의 월·일은 보정해도 같음)
     check_deadline_year(info, body, title=title)  # 페이지 제목이 없으면(붙여 넣은 글) 본문 첫 줄을 제목으로 봄
     fix_participation_type(info, body)
+    # 주최를 추측으로 채웠거나 못 찾았는데 페이지 제목 말머리에 기관이 있으면('[과학기술정보통신부] …') 그쪽이 확실
+    # (AI가 공모전 이름에서 말머리를 빼고 적어서 _fill_host에서는 못 봄)
+    host = info.get("hosting_organization", NOT_STATED)
+    if (host == NOT_STATED or host.startswith("(")) and find_title_host(title):
+        info["hosting_organization"] = f"주최: {find_title_host(title)}"
 
     # 본문에 '공식 홈페이지'라고 표시된 줄의 URL은 확실한 값으로 반영
     homepage_urls = _find_labeled_urls(body, r"공식\s*홈페이지|주최사?\s*홈페이지")

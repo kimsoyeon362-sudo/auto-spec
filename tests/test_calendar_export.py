@@ -33,3 +33,13 @@ def test_google_calendar_link_is_all_day_event():
     query = parse_qs(urlparse(google_calendar_url("AI 공모전", date(2027, 1, 10), "https://x.example")).query)
     assert query["action"] == ["TEMPLATE"] and query["dates"] == ["20270110/20270111"]
     assert query["text"] == ["[마감] AI 공모전"] and "https://x.example" in query["details"][0]
+
+
+def test_weekend_and_holiday_deadlines():
+    from datetime import date
+    from calendar_export import day_off_reason, last_workday_before
+    assert day_off_reason(date(2026, 12, 20)) == "일요일"
+    assert day_off_reason(date(2026, 12, 25)) == "성탄절"
+    assert day_off_reason(date(2026, 12, 21)) == ""
+    # 추석 연휴(9/24~26) 바로 뒤 일요일 마감 → 전 평일은 9/23(수)
+    assert last_workday_before(date(2026, 9, 27)) == date(2026, 9, 23)

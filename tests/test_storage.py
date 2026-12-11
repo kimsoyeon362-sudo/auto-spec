@@ -160,3 +160,43 @@ def test_memo_is_saved_and_old_database_gets_memo_column(tmp_path, monkeypatch):
     assert storage.load_records(ALICE)[0]["id"] == "a"          # 옛 기록이 그대로 열림
     storage.replace_records(ALICE, [{"id": "a", "info": {}, "memo": "팀원 2명 구하기"}])
     assert storage.load_records(ALICE)[0]["memo"] == "팀원 2명 구하기"
+
+
+def test_checked_documents_are_saved_and_cleaned():
+    storage.replace_records(ALICE, [record("a", "공모전 A", docs_done=["참가신청서", "", 3, "기획서", "참가신청서"])])
+    assert storage.load_records(ALICE)[0]["docs_done"] == ["참가신청서", "기획서"]  # 빈 값·숫자·중복은 버림
+    storage.replace_records(ALICE, [record("a", "공모전 A")])
+    assert "docs_done" not in storage.load_records(ALICE)[0]
+
+
+def test_old_database_without_docs_column_gets_it(tmp_path, monkeypatch):
+    """12-11 이전 데이터베이스(서류 칸 없음)도 그대로 열리고 칸이 더해짐."""
+    import sqlite3
+    path = tmp_path / "old.db"
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE records (user_id TEXT NOT NULL, id TEXT NOT NULL, position INTEGER NOT NULL, "
+                 "url TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '', saved_at TEXT, "
+                 "status TEXT NOT NULL DEFAULT '관심', example INTEGER NOT NULL DEFAULT 0, "
+                 "source TEXT NOT NULL DEFAULT '', info TEXT NOT NULL, memo TEXT NOT NULL DEFAULT '', "
+                 "PRIMARY KEY (user_id, id))")
+    conn.execute("INSERT INTO records (user_id, id, position, info) VALUES (?, 'a', 0, '{}')", (ALICE,))
+    conn.commit()
+    conn.close()
+    monkeypatch.setenv("AUTO_SPEC_DB", str(path))
+    assert [r["id"] for r in storage.load_records(ALICE)] == ["a"]
+
+
+def test_share_link_keeps_only_notice_content_and_expires():
+    rec = record("a", "공모전 A", memo="내 비밀 메모", docs_done=["기획서"], status="지원 예정")
+    code = storage.create_share(rec)
+    shared = storage.load_share(code)
+    assert shared["info"]["competition_name"] == "공모전 A"
+    assert set(shared) == {"url", "title", "info"}  # 메모·서류 체크·진행 상태는 보내지 않음
+    assert storage.load_share("없는코드") is None and storage.load_share("A" * 12) is None
+    assert storage.load_share("x' OR '1'='1") is None  # 형식이 틀린 코드는 데이터베이스에 묻지도 않음
+
+    from datetime import datetime, timedelta, timezone
+    old = (datetime.now(timezone.utc) - timedelta(days=storage.SHARE_DAYS + 1)).isoformat()
+    with storage._db() as conn:
+        conn.execute("UPDATE shares SET created_at = ? WHERE code = ?", (old, code))
+    assert storage.load_share(code) is None  # 30일 지나면 열리지 않음

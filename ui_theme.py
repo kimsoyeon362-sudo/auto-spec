@@ -108,7 +108,7 @@ PAGE_CSS = f"""
     .site-list a {{ padding-top: 0.26rem; padding-bottom: 0.26rem; }}
     /* 사이트 아이콘: 평소엔 무채색, 마우스를 올리면 원래 색 (사용자가 좋아한 방식 — 유지) */
     .site-list img {{ width: 16px; height: 16px; border-radius: 3px; filter: grayscale(1); opacity: 0.6;
-        transition: filter 0.15s, opacity 0.15s; }}
+        transition: filter 0.2s, opacity 0.2s; }}
     .site-list a:hover img {{ filter: none; opacity: 1; }}
     .site-list .site-note {{ font-size: 0.68rem; color: {FAINT}; background: {SUBTLE}; border-radius: 4px;
         padding: 0 0.3rem; }}
@@ -132,7 +132,23 @@ PAGE_CSS = f"""
     .st-key-login_box {{ margin-top: 0.4rem; }}
 
     /* 로그인·계정 화면 */
-    .st-key-auth_wrap {{ max-width: 440px; margin-top: 1rem; }}
+    .st-key-auth_wrap {{ max-width: 900px; margin-top: 1.2rem; }}
+    /* 로그인·회원가입 카드 (나타날 때 reveal 움직임) */
+    .st-key-reveal_authbox {{ background: {BG}; border: 1px solid {BORDER}; border-radius: 12px;
+        padding: 1.3rem 1.4rem 1.1rem; box-shadow: 0 1px 2px rgba(0,0,0,0.04), 0 8px 24px rgba(0,0,0,0.04); }}
+    .auth-title {{ font-size: 1.3rem; font-weight: 700; color: {TEXT}; letter-spacing: -0.01em; }}
+    /* 오른쪽: 로그인하면 좋은 점 */
+    .auth-side {{ background: {CELL}; border: 1px solid {BORDER}; border-radius: 12px; padding: 1.3rem 1.4rem; }}
+    .auth-side-title {{ font-size: 0.8rem; font-weight: 600; color: {MUTED}; margin-bottom: 0.9rem; }}
+    .auth-point {{ display: flex; gap: 0.8rem; align-items: flex-start; padding: 0.75rem 0;
+        border-top: 1px solid {BORDER}; }}
+    .auth-side-title + .auth-point {{ border-top: none; padding-top: 0; }}
+    .auth-point .num {{ flex: none; font-size: 0.78rem; font-weight: 700; color: {ACCENT};
+        font-variant-numeric: tabular-nums; padding-top: 0.1rem; }}
+    .auth-point b {{ display: block; font-size: 0.95rem; color: {TEXT}; font-weight: 600; }}
+    .auth-point p {{ margin: 0.15rem 0 0; font-size: 0.84rem; line-height: 1.5; color: {MUTED}; }}
+    .auth-side-note {{ margin-top: 0.6rem; padding-top: 0.75rem; border-top: 1px solid {BORDER};
+        font-size: 0.8rem; color: {MUTED}; }}
     .st-key-account_wrap {{ max-width: 720px; }}
     .account-head {{ display: flex; align-items: center; gap: 0.9rem; margin-bottom: 1rem; }}
     .account-stats {{ display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.6rem; }}
@@ -163,19 +179,19 @@ PAGE_CSS = f"""
         padding: 0.2rem 0 0.45rem; border-bottom: 1px solid {BORDER}; margin-bottom: 1rem; }}
     .st-key-toolbar_box [data-baseweb="input"], .st-key-toolbar_box [data-baseweb="textarea"] {{
         background: {SIDEBAR}; border: 1px solid {BORDER};
-        border-radius: 8px; transition: border-color 0.15s, box-shadow 0.15s, background-color 0.15s; }}
+        border-radius: 8px; transition: border-color 0.2s, box-shadow 0.2s, background-color 0.2s; }}
     .st-key-toolbar_box [data-baseweb="input"]:focus-within,
     .st-key-toolbar_box [data-baseweb="textarea"]:focus-within {{ background: {BG}; border-color: {ACCENT};
         box-shadow: 0 0 0 3px rgba(24,24,27,0.08); }}
     .st-key-toolbar_box input::placeholder, .st-key-toolbar_box textarea::placeholder {{ color: {FAINT}; }}
     .st-key-toolbar_box textarea {{ background: transparent; line-height: 1.45; }}
     [data-testid="InputInstructions"] {{ display: none; }}  /* 'Press Enter…' 안내가 입력 글자와 겹침 (PC·휴대폰 모두) */
-    button[kind="primary"], button[kind="primaryFormSubmit"] {{ transition: background-color 0.15s, transform 0.1s; }}
+    button[kind="primary"], button[kind="primaryFormSubmit"] {{ transition: background-color 0.2s, transform 0.1s; }}
     button[kind="primary"]:active, button[kind="primaryFormSubmit"]:active {{ transform: scale(0.98); }}
 
     /* 상세 버튼 위계: 공고 원문 강조 / 삭제는 힘 빼기 */
     .st-key-act_origin_main a {{ background: {BG} !important; border: 1px solid {STRONG} !important;
-        box-shadow: 0 1px 2px rgba(0,0,0,0.04); transition: all 0.15s ease; }}
+        box-shadow: 0 1px 2px rgba(0,0,0,0.04); transition: all 0.2s ease; }}
     .st-key-act_origin_main a:hover {{ background: {HOVER} !important; border-color: {ACCENT} !important; }}
     .st-key-act_origin_main a p {{ color: {TEXT}; font-weight: 600; }}
     .st-key-act_delete button {{ border-color: transparent; background: transparent; }}
@@ -204,9 +220,14 @@ PAGE_CSS = f"""
     /* 보관함 카드 (카드 전체가 눌림) */
     [class*="st-key-card"] {{ position: relative; gap: 0; height: 100%; padding: 0.85rem 0.95rem;
         background: {BG}; border: 1px solid {BORDER}; border-radius: 10px;
-        transition: border-color 0.15s, box-shadow 0.15s; }}
-    [class*="st-key-card_"]:hover {{ border-color: {STRONG}; box-shadow: 0 2px 8px rgba(0,0,0,0.05); }}
+        transition: border-color 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease; }}
+    /* 마우스를 올리면 0.2초 동안 3px 떠오르고 그림자가 진해짐 (교안 4교시 '작은 움직임' 예시) */
+    [class*="st-key-card_"]:hover {{ border-color: {STRONG}; transform: translateY(-3px);
+        box-shadow: 0 8px 20px rgba(0,0,0,0.08); }}
     [class*="st-key-cardsel_"] {{ border-color: {ACCENT}; }}
+    /* 진행 상태별 카드 구분: 왼쪽 굵은 선 (지원 예정 = 진회색, 지원 완료 = 초록) */
+    [class*="st-key-card"]:has(.status.s1) {{ border-left: 3px solid {TEXT2}; }}
+    [class*="st-key-card"]:has(.status.s2) {{ border-left: 3px solid {DONE}; background: #FBFEFC; }}
     [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] [class*="st-key-card"]) {{ flex-wrap: wrap; }}
     [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] [class*="st-key-card"]) > [data-testid="stColumn"] {{
         min-width: 230px; }}
@@ -229,6 +250,35 @@ PAGE_CSS = f"""
     .tag.example {{ color: {MUTED}; background: {BG}; box-shadow: inset 0 0 0 1px {BORDER}; }}
     .st-key-example_banner {{ background: {CELL}; border: 1px solid {BORDER}; border-radius: 8px;
         padding: 0.25rem 0.4rem 0.25rem 0.8rem; }}
+    /* 주말·공휴일 마감 안내 (상세 '남은 기간' 칸) */
+    .day-off {{ margin-top: 0.35rem; font-size: 0.74rem; line-height: 1.35; color: {SOON}; }}
+    /* 공유 링크로 받은 공고 안내 */
+    .shared-note {{ margin: 0.2rem 0 0.8rem; padding: 0.6rem 0.9rem; border: 1px solid {BORDER}; border-radius: 8px;
+        background: {CELL}; font-size: 0.86rem; color: {TEXT}; }}
+    /* 제출 서류 체크리스트 (상세 화면) */
+    .st-key-docs_check {{ gap: 0.1rem; padding-top: 0.15rem; }}
+    .st-key-docs_check label p {{ font-size: 0.9rem; }}
+    .st-key-docs_check label:has(input:checked) p {{ color: {MUTED}; text-decoration: line-through; }}
+    .docs-count {{ color: {TEXT}; font-variant-numeric: tabular-nums; }}
+    .docs-count.all {{ color: {DONE}; }}
+    /* 이번 주 할 일 (보관함 '전체' 맨 위) */
+    .st-key-brief {{ border: 1px solid {BORDER}; border-radius: 10px; padding: 0.8rem 1rem 0.6rem; gap: 0.1rem;
+        margin: 0.4rem 0 0.6rem; background: {BG}; }}
+    .brief-head {{ display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.3rem 0.8rem; margin-bottom: 0.35rem; }}
+    .brief-title {{ font-weight: 700; color: {TEXT}; font-size: 0.95rem; }}
+    .brief-stats {{ font-size: 0.82rem; color: {MUTED}; }}
+    .brief-stats b {{ color: {TEXT}; font-variant-numeric: tabular-nums; }}
+    .brief-stats b.urgent {{ color: {URGENT}; }}
+    .brief-empty, .brief-more {{ font-size: 0.84rem; color: {MUTED}; }}
+    .brief-more {{ padding-top: 0.3rem; }}
+    [class*="st-key-todo_"] {{ position: relative; border-radius: 8px; transition: background-color 0.2s ease; }}
+    [class*="st-key-todo_"]:hover {{ background: {HOVER}; }}
+    [class*="st-key-todo_"] .stButton {{ position: absolute; inset: 0; z-index: 2; width: auto !important; }}
+    [class*="st-key-todo_"] .stButton button {{ width: 100%; height: 100%; opacity: 0; cursor: pointer; }}
+    .todo-row {{ display: flex; align-items: center; gap: 0.6rem; padding: 0.4rem 0.4rem; min-width: 0; }}
+    .todo-name {{ flex: 1; min-width: 0; color: {TEXT}; font-size: 0.9rem; font-weight: 500;
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
+    .todo-action {{ flex: none; font-size: 0.78rem; color: {MUTED}; }}
     .example-note {{ font-size: 0.82rem; color: {MUTED}; }}
     .st-key-clear_examples {{ align-items: flex-end; }}
     .st-key-clear_examples button {{ border-color: transparent; background: transparent; width: fit-content;
@@ -296,6 +346,7 @@ PAGE_CSS = f"""
     .st-key-cal_grid .stElementContainer, [class*="st-key-calday_"] {{ position: static !important; }}
     [class*="st-key-calday_"] .stButton {{ position: absolute; inset: 0; z-index: 2; width: auto !important; }}
     [class*="st-key-calday_"] .stButton button {{ width: 100%; height: 100%; opacity: 0; cursor: pointer; }}
+    .st-key-cal_grid [data-testid="stColumn"] {{ transition: background-color 0.2s ease, box-shadow 0.2s ease; }}
     .st-key-cal_grid [data-testid="stColumn"]:has([class*="st-key-calday_"]):hover {{ background: {HOVER}; }}
     .st-key-cal_grid [data-testid="stColumn"]:has(.cal-cell.picked) {{ background: {ACCENT_BG};
         box-shadow: inset 0 0 0 2px {ACCENT}; }}
@@ -325,6 +376,11 @@ PAGE_CSS = f"""
         font-size: 0.8rem; line-height: 1.5; color: {MUTED}; }}
     .evidence.warn {{ border-left-color: {SOON}; color: #B45309; }}
     .kv td.k {{ width: 130px; color: {MUTED}; font-size: 0.875rem; white-space: nowrap; padding-right: 1rem; }}
+    /* 이어 쓴 항목을 나눈 목록 (시상·일정·자격 등) */
+    .kv ul.vlist {{ margin: 0; padding-left: 1.05rem; }}
+    .kv ul.vlist li {{ margin: 0.1rem 0; padding-left: 0.1rem; }}
+    .kv ul.vlist li::marker {{ color: {FAINT}; }}
+    .kv ul.vlist b {{ color: {TEXT}; font-weight: 600; margin-right: 0.15rem; }}
     .kv a {{ color: {LINK}; text-decoration: none; border-bottom: 1px solid {LINK}55; }}
 
     /* 첫 화면 */
@@ -367,6 +423,28 @@ PAGE_CSS = f"""
     .st-key-toolbar_box button {{ white-space: nowrap; }}
     .st-key-toolbar_box [data-testid="stColumn"]:last-child {{ min-width: 4.5rem; }}
     .toolbar-label {{ white-space: nowrap; }}
+
+    /* 나타나는 움직임: 공고 상세, 캘린더에서 고른 날짜의 목록이 처음 그려질 때 한 번만 (반복 없음) */
+    @keyframes reveal {{ from {{ opacity: 0; transform: translateY(6px); }} to {{ opacity: 1; transform: none; }} }}
+    [class*="st-key-reveal_"] {{ animation: reveal 0.2s ease-out both; }}
+    /* 알림(저장·삭제·상태 변경): 사이트 글꼴과 테두리에 맞춤 */
+    [data-testid="stToast"] {{ border: 1px solid {BORDER}; box-shadow: 0 8px 24px rgba(0,0,0,0.08); }}
+    /* 교안 1교시 3.2 모션 */
+    /* Transition: 모든 버튼은 마우스를 올리면 0.2초 동안 부드럽게 색이 바뀜 (메뉴 버튼은 원래 바로 바뀌었음) */
+    button {{ transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease; }}
+    button p {{ transition: color 0.2s ease; }}
+    /* Easing: 팝업(삭제 확인 등)은 0.25초 안에, 빨리 시작해서 천천히 멈추며 열림 */
+    @keyframes pop-in {{ from {{ opacity: 0; transform: translateY(8px) scale(0.98); }} to {{ opacity: 1; transform: none; }} }}
+    [data-testid="stDialog"] > div {{ animation: pop-in 0.25s cubic-bezier(0.16, 1, 0.3, 1) both; }}
+    /* 접었다 펴는 칸(북마크 버튼 추가 등): 펼칠 때 내용이 살짝 내려오며 나타남 */
+    [data-testid="stExpander"] details[open] [data-testid="stExpanderDetails"] {{ animation: reveal 0.2s ease-out both; }}
+
+    /* 기기에서 '동작 줄이기'를 켠 사람에게는 움직임을 모두 끔 */
+    @media (prefers-reduced-motion: reduce) {{
+        *, *::before, *::after {{ animation-duration: 0.01ms !important; animation-iteration-count: 1 !important;
+            transition-duration: 0.01ms !important; }}
+        [class*="st-key-card_"]:hover {{ transform: none; }}
+    }}
 
     /* 좁은 화면 (노트북 화면 반쪽, 태블릿) */
     @media (max-width: 1100px) {{
