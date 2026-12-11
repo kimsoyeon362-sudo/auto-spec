@@ -246,7 +246,10 @@ def list_items(text) -> list[str]:
     one_line = len(pieces) == 1  # 이미 줄로 나눠 적은 목록은 쉼표로 더 쪼개지 않음 ('대상: 1팀, 현금 100만 원'이 갈라짐)
     if one_line:
         one = pieces[0]
-        for pattern in (r"\s*[•▶▷■●]\s*", r"\s+/\s+", r"\s+-\s+"):
+        # 마지막: 구분 기호 없이 '단계 이름 + 날짜'가 이어진 일정
+        # ('사전교육: '27.1.4. ~ 1.22. (3주) 대면 실습교육: '27.1.25. …') → 날짜가 끝난 ')'·'.' 뒤에서 나눔
+        stage = r"(?<=[).])\s+(?=[가-힣][가-힣A-Za-z·]*(?:\s[가-힣A-Za-z·]+){0,3}\s*(?::\s*|\s+)['’]?\d)"
+        for pattern in (r"\s*[•▶▷■●]\s*", r"\s+/\s+", r"\s+-\s+", stage):
             parts = [p for p in re.split(pattern, one) if p.strip()]
             if len(parts) >= 2:
                 pieces = parts
