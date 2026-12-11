@@ -31,6 +31,8 @@ def button(at: AppTest, label: str):
 
 def test_app_starts():
     at = run(AppTest.from_file(APP, default_timeout=60))
+    # 코드에 값만 적은 줄이 Streamlit '매직'으로 화면에 찍히지 않았는지 (12-11 함수 설명 상자 3개가 보였음)
+    assert not at.get("help") and not at.json, "코드 조각이 화면에 찍힘"  # st.code는 북마크 안내에 원래 있음
     assert "분석" in [b.label for b in at.button]
 
 

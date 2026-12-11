@@ -64,12 +64,14 @@ def reload_project_modules() -> None:
             importlib.reload(sys.modules[name])
 
 
-try:
-    import calendar_export as _calendar_check
-    import extractor as _extractor_check
-    import storage as _storage_check
-    _calendar_check.day_off_reason, _extractor_check.list_items, _storage_check.create_share  # noqa: B018
-except AttributeError:
+import calendar_export as _calendar_check  # noqa: E402
+import extractor as _extractor_check  # noqa: E402
+import storage as _storage_check  # noqa: E402
+
+# 주의: 값만 덩그러니 적은 줄은 Streamlit '매직'이 화면에 그대로 찍음 (12-11 배포 때 함수 설명 상자 3개가 맨 위에 보였음)
+# → 반드시 if 문 안에서 확인
+if not (hasattr(_calendar_check, "day_off_reason") and hasattr(_extractor_check, "list_items")
+        and hasattr(_storage_check, "create_share")):
     reload_project_modules()
 
 from extractor import (  # noqa: E402
