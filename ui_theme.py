@@ -263,19 +263,27 @@ PAGE_CSS = f"""
     .docs-count {{ color: {TEXT}; font-variant-numeric: tabular-nums; }}
     .docs-count.all {{ color: {DONE}; }}
     /* 이번 주 할 일 (보관함 '전체' 맨 위) */
-    .st-key-brief {{ border: 1px solid {BORDER}; border-radius: 10px; padding: 0.8rem 1rem 0.6rem; gap: 0.1rem;
+    .st-key-brief {{ border: 1px solid {BORDER}; border-radius: 10px; padding: 0.8rem 1rem 0.6rem; gap: 0.15rem;
         margin: 0.4rem 0 0.6rem; background: {BG}; }}
-    .brief-head {{ display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.3rem 0.8rem; margin-bottom: 0.35rem; }}
+    .brief-head {{ display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.3rem 0.8rem; padding-bottom: 0.45rem; }}
+    /* Streamlit 글 상자는 아래 여백이 -16px(문단 여백 상쇄용)이라 div만 쓴 칸은 실제 글자보다 16px 낮게 잡힘
+       → 마우스를 올린 줄 배경이 위 제목 줄을 덮었음 (12-12). 이 상자 안에서는 0으로 */
+    .st-key-brief [data-testid="stMarkdownContainer"] {{ margin-bottom: 0; }}
     .brief-title {{ font-weight: 700; color: {TEXT}; font-size: 0.95rem; }}
     .brief-stats {{ font-size: 0.82rem; color: {MUTED}; }}
     .brief-stats b {{ color: {TEXT}; font-variant-numeric: tabular-nums; }}
     .brief-stats b.urgent {{ color: {URGENT}; }}
     .brief-empty, .brief-more {{ font-size: 0.84rem; color: {MUTED}; }}
     .brief-more {{ padding-top: 0.3rem; }}
-    [class*="st-key-todo_"] {{ position: relative; border-radius: 8px; transition: background-color 0.2s ease; }}
-    [class*="st-key-todo_"]:hover {{ background: {HOVER}; }}
-    [class*="st-key-todo_"] .stButton {{ position: absolute; inset: 0; z-index: 2; width: auto !important; }}
-    [class*="st-key-todo_"] .stButton button {{ width: 100%; height: 100%; opacity: 0; cursor: pointer; }}
+    /* 줄(todo_아이디)만 잡음: 'todo_' 로 시작하는 겹침 버튼(todo_open_…)까지 잡으면 높이 0칸 기준으로 버튼이 놓였음 */
+    [class*="st-key-todo_"]:not([class*="st-key-todo_open_"]) {{ position: relative; border-radius: 8px;
+        transition: background-color 0.2s ease; }}
+    [class*="st-key-todo_"]:not([class*="st-key-todo_open_"]):hover {{ background: {HOVER}; }}
+    [class*="st-key-todo_open_"] {{ position: absolute !important; inset: 0; z-index: 2; height: auto !important;
+        width: auto !important; min-width: 0 !important; }}  /* Streamlit이 붙이는 버튼 칸 너비(16px)를 풀어 줄 전체로 */
+    [class*="st-key-todo_open_"] .stButton {{ position: absolute; inset: 0; width: auto !important; }}
+    [class*="st-key-todo_open_"] button {{ position: absolute; inset: 0; width: 100%; height: 100%; min-height: 0;
+        opacity: 0; cursor: pointer; }}  /* 줄 어디를 눌러도 열리게 줄 전체를 덮음 */
     .todo-row {{ display: flex; align-items: center; gap: 0.6rem; padding: 0.4rem 0.4rem; min-width: 0; }}
     .todo-name {{ flex: 1; min-width: 0; color: {TEXT}; font-size: 0.9rem; font-weight: 500;
         white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
