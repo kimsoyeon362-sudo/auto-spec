@@ -882,6 +882,11 @@ def render_transfer() -> None:
         st.rerun()
 
 
+def saved_json() -> str:
+    """내려받기 버튼용 저장 목록 JSON. 버튼을 누를 때만 만들어짐 (st.download_button에 함수로 넘김)."""
+    return json.dumps(ss.saved, ensure_ascii=False, indent=2)
+
+
 def render_bookmark_help() -> None:
     st.markdown(
         '<div class="small muted">한 번만 설치하면, 공모전 사이트에서 공고를 보다가 버튼 한 번으로 '
@@ -927,7 +932,7 @@ def render_files() -> None:
             open_record(None)
             st.rerun()
     st.download_button("내보내기 (saved_contests.json)",
-                       data=json.dumps(ss.saved, ensure_ascii=False, indent=2),
+                       data=saved_json,  # 누를 때만 만듦 (매번 만들면 공고가 많을수록 느려짐)
                        file_name="saved_contests.json", mime="application/json",
                        disabled=not ss.saved, width="stretch")
     uploaded = st.file_uploader("불러오기", type="json", label_visibility="collapsed")
@@ -1142,7 +1147,7 @@ def render_account_page() -> None:
                     st.rerun()
 
         st.markdown('<div class="section-title" style="margin-top:1.4rem">내 데이터</div>', unsafe_allow_html=True)
-        st.download_button("공고 목록 파일로 받기 (JSON)", data=json.dumps(ss.saved, ensure_ascii=False, indent=2),
+        st.download_button("공고 목록 파일로 받기 (JSON)", data=saved_json,
                            file_name="saved_contests.json", mime="application/json", disabled=not ss.saved)
 
         st.markdown('<div class="section-title" style="margin-top:1.4rem">계정</div>', unsafe_allow_html=True)
@@ -2036,6 +2041,11 @@ def sync_browser_storage() -> None:
     if ss.storage_loaded:
         save_to_database()
     payload = json.dumps(ss.saved, ensure_ascii=False) if ss.storage_loaded else None
+    # 바뀌었을 때만 브라우저로 보냄: 전에는 버튼 하나 누를 때마다 목록 전체(공고 10개 ≈ 19KB)를 다시 보냈음
+    if payload is not None and payload == ss.get("browser_snapshot"):
+        payload = None
+    elif payload is not None:
+        ss.browser_snapshot = payload
     with st.container(key="storage_box"):
         result = _local_storage(save=payload, token=ss.token_out, key="local_storage", default=None)
     ss.token_out = None  # 한 번 보냈으면 그대로 둠

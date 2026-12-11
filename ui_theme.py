@@ -2,6 +2,7 @@
 
 app.py에서 분리한 파일입니다. 색을 바꾸면 DESIGN.md와 .streamlit/config.toml(primaryColor)도 함께 고칩니다.
 """
+import re
 
 # 모노크롬(Zinc 회색 단계) + 딥 차콜 액션 색. 색은 기능에만: 빨강 = 마감 임박, 초록 = 지원 완료.
 # ACCENT만 바꾸면 버튼·선택 표시 색이 함께 바뀜 (.streamlit/config.toml의 primaryColor도 같이)
@@ -464,3 +465,17 @@ PAGE_CSS = f"""
     }}
     </style>
     """
+
+
+def _minify_css(css: str) -> str:
+    """주석·줄바꿈·공백을 지워 크기를 줄임 (CSS는 버튼을 누를 때마다 다시 보내짐, 12-11 경량화).
+    읽기 쉬운 원본은 위 PAGE_CSS 그대로 고치면 됨."""
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    css = re.sub(r"\s+", " ", css)
+    css = re.sub(r"\s*([{};>])\s*", r"\1", css)  # ',' 는 그대로: 'a, b' 안 공백은 무해하고 문자열 안 쉼표 보호
+    # 한 줄로 몽땅 붙이면 Streamlit 마크다운이 <style>을 통째로 버림 → 규칙마다 줄바꿈은 남김
+    css = css.replace(";}", "}").replace("}", "}\n").replace("<style>", "<style>\n")
+    return css.strip()
+
+
+PAGE_CSS = _minify_css(PAGE_CSS)
