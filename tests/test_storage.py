@@ -86,6 +86,48 @@ def test_session_token_keeps_login_and_ends_on_logout():
     assert storage.user_from_session(token) is None
 
 
+def test_session_without_keep_logs_out_after_idle(monkeypatch):
+    """'로그인 유지'를 안 고르면 30분 쉬면 끊기고, 쓰는 동안은 계속 유지 (12-12)."""
+    from datetime import datetime, timedelta, timezone
+    storage.create_account("public_pc", "password-123")
+    clock = {"now": datetime(2026, 12, 12, 9, 0, tzinfo=timezone.utc)}
+    monkeypatch.setattr(storage, "_now", lambda: clock["now"])
+    short = storage.create_session("public_pc", keep=False)
+    kept = storage.create_session("public_pc", keep=True)
+    assert storage.session_info(short) == ("public_pc", False)
+    # 20분마다 누르면 계속 로그인 상태 (마지막 사용 시각이 갱신됨)
+    for _ in range(4):
+        clock["now"] += timedelta(minutes=20)
+        assert storage.session_info(short, touch=True) == ("public_pc", False)
+    # 31분 쉬면 끊김. 로그인 유지를 고른 토큰은 그대로
+    clock["now"] += timedelta(minutes=storage.IDLE_MINUTES + 1)
+    assert storage.session_info(short, touch=True) is None
+    assert storage.user_from_session(short) is None  # 지워져서 다시 써도 안 됨
+    assert storage.session_info(kept, touch=True) == ("public_pc", True)
+
+
+def test_short_session_has_hard_limit_and_old_sessions_keep_login(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    storage.create_account("busy", "password-123")
+    clock = {"now": datetime(2026, 12, 12, 9, 0, tzinfo=timezone.utc)}
+    monkeypatch.setattr(storage, "_now", lambda: clock["now"])
+    token = storage.create_session("busy", keep=False)
+    for _ in range(storage.SHORT_SESSION_HOURS * 3 + 1):  # 12시간 넘게 계속 써도
+        clock["now"] += timedelta(minutes=20)
+        storage.session_info(token, touch=True)
+    assert storage.session_info(token) is None  # 12시간이 지나면 다시 로그인
+
+    # 자동 로그아웃 전에 만든 데이터베이스: 칸을 더하고 예전 로그인은 '로그인 유지'로
+    import sqlite3
+    old = tmp_path / "old.db"
+    conn = sqlite3.connect(old)
+    conn.execute("CREATE TABLE sessions (token_hash TEXT PRIMARY KEY, username TEXT NOT NULL, expires_at TEXT NOT NULL)")
+    conn.execute("INSERT INTO sessions VALUES (?, 'busy', '2099-01-01T00:00:00+00:00')", (storage._token_hash("old-token"),))
+    conn.commit(); conn.close()
+    monkeypatch.setenv("AUTO_SPEC_DB", str(old))
+    assert storage.session_info("old-token") == ("busy", True)
+
+
 def test_password_change_logs_out_other_devices():
     storage.create_account("mover", "password-123")
     other_device = storage.create_session("mover")

@@ -322,6 +322,7 @@ ss.setdefault("uid", None)            # 이 브라우저의 식별 번호 (SQLit
 ss.setdefault("user", None)           # 로그인한 아이디 (없으면 손님)
 ss.setdefault("token", None)          # 로그인 유지 토큰 (브라우저에 보관)
 ss.setdefault("token_out", None)      # 브라우저에 보낼 토큰: 문자열=저장, ""=지우기, None=그대로
+ss.setdefault("keep_login", False)    # 로그인 유지(30일) 여부. 끄면 30분 쉬면 자동 로그아웃, 탭을 닫으면 로그아웃
 ss.setdefault("page", None)           # 따로 여는 화면: "login" / "account"
 ss.setdefault("login_fails", 0)       # 이번 접속에서 로그인 실패 횟수
 ss.setdefault("box", "전체")          # 왼쪽 보관함 필터
@@ -963,12 +964,14 @@ def choose_box(box: str) -> None:
 MAX_LOGIN_FAILS = 5
 
 
-def log_in(username: str) -> None:
-    """로그인: 계정의 목록을 불러오고, 손님일 때 저장해 둔 공고도 계정으로 옮깁니다."""
+def log_in(username: str, keep: bool = False) -> None:
+    """로그인: 계정의 목록을 불러오고, 손님일 때 저장해 둔 공고도 계정으로 옮깁니다.
+    keep=True(로그인 유지): 30일 동안 유지. False(공용 PC): 30분 동안 안 누르면 자동 로그아웃, 탭을 닫으면 로그아웃."""
     guest = list(ss.saved)
     ss.user = username
-    ss.token = storage.create_session(username)
-    ss.token_out = ss.token  # 브라우저에 보관해 다음 방문에도 로그인 유지
+    ss.keep_login = keep
+    ss.token = storage.create_session(username, keep=keep)
+    ss.token_out = ss.token  # 유지: 브라우저 저장소(localStorage), 안 유지: 이 탭에만(sessionStorage)
     ss.login_fails = 0
     ss.saved = []
     merge_imported(storage.load_records(storage.account_owner(username)))
@@ -983,13 +986,22 @@ def log_in(username: str) -> None:
 
 def log_out(message: str = "로그아웃했어요.") -> None:
     storage.end_session(ss.token)
-    ss.user, ss.token = None, None
+    ss.user, ss.token, ss.keep_login = None, None, False
     ss.token_out = ""  # 브라우저의 토큰도 지움
     ss.saved = []
     merge_imported(storage.load_records(ss.uid) if ss.uid else [])  # 이 브라우저(손님) 목록으로 돌아감
     ss.db_snapshot = None
     open_record(None)
     set_status(message)
+
+
+def check_idle_logout() -> None:
+    """누를 때마다: 로그인 유지를 안 고른 사람이 30분(storage.IDLE_MINUTES) 넘게 쉬었으면 로그아웃.
+    시간은 서버(DB)의 마지막 사용 시각으로 재서 브라우저 쪽 조작으로 피할 수 없음."""
+    if not ss.get("user") or not ss.get("token"):
+        return
+    if storage.session_info(ss.token, touch=True) is None:
+        log_out(f"{storage.IDLE_MINUTES}분 동안 사용하지 않아 자동으로 로그아웃했어요.")
 
 
 def open_page(page: str) -> None:
@@ -1059,6 +1071,7 @@ def _render_auth_forms() -> None:
     with login_tab, st.form("login_form", border=False):
         username = st.text_input("아이디", key="login_id")
         password = st.text_input("비밀번호", type="password", key="login_pw")
+        keep = st.checkbox("로그인 유지 (30일, 내 기기에서만)", key="login_keep", help="끄면 30분 동안 아무것도 누르지 않거나 탭을 닫으면 자동으로 로그아웃돼요. 공용 PC에서는 끄세요.")
         submitted = st.form_submit_button("로그인", type="primary", width="stretch")
     if submitted:
         # 실패 횟수는 이 접속(5회)과 서버 기록(아이디당 15분에 10회) 두 곳에서 셈 → 새로고침해도 초기화 안 됨
@@ -1066,7 +1079,7 @@ def _render_auth_forms() -> None:
             st.error("로그인을 너무 많이 실패했어요. 15분 뒤에 다시 시도해 주세요.")
         elif storage.verify_login(username, password):
             storage.clear_login_failures(username)
-            log_in(username.strip().lower())
+            log_in(username.strip().lower(), keep=keep)
             st.rerun()
         else:
             ss.login_fails += 1
@@ -1077,6 +1090,7 @@ def _render_auth_forms() -> None:
         new_id = st.text_input("아이디", placeholder="영문 소문자·숫자·밑줄 4~20자", key="signup_id")
         new_pw = st.text_input("비밀번호", type="password", placeholder="8자 이상", key="signup_pw")
         new_pw2 = st.text_input("비밀번호 확인", type="password", key="signup_pw2")
+        new_keep = st.checkbox("로그인 유지 (30일, 내 기기에서만)", key="signup_keep", help="끄면 30분 동안 아무것도 누르지 않거나 탭을 닫으면 자동으로 로그아웃돼요. 공용 PC에서는 끄세요.")
         created = st.form_submit_button("가입하기", type="primary", width="stretch")
     if created:
         if new_pw != new_pw2:
@@ -1087,7 +1101,7 @@ def _render_auth_forms() -> None:
             except storage.AccountError as error:
                 st.error(str(error))
             else:
-                log_in(new_id.strip().lower())
+                log_in(new_id.strip().lower(), keep=new_keep)
                 st.rerun()
     if not storage.is_persistent():  # Turso를 쓰면 서버가 재시작돼도 계정이 남아서 안내 불필요
         st.markdown(f'<div class="pilot-note">{esc(PILOT_NOTE)}</div>', unsafe_allow_html=True)
@@ -1117,7 +1131,9 @@ def render_account_page() -> None:
         st.markdown(
             f'<div class="account-head">{avatar_html(ss.user, "lg")}<div>'
             f'<div class="page-title">{esc(ss.user)}</div>'
-            f'<div class="muted small">가입일 {esc(joined or "-")} · 로그인 유지 30일</div></div></div>',
+            f'<div class="muted small">가입일 {esc(joined or "-")} · '
+            f'{"로그인 유지 30일" if ss.keep_login else str(storage.IDLE_MINUTES) + "분 동안 쓰지 않으면 자동 로그아웃"}'
+            '</div></div></div>',
             unsafe_allow_html=True,
         )
         stats = [("저장한 공고", counts["전체"]), ("마감 임박", counts["마감 임박"]),
@@ -1141,7 +1157,7 @@ def render_account_page() -> None:
                 except storage.AccountError as error:
                     st.error(str(error))
                 else:
-                    ss.token = storage.create_session(ss.user)  # 다른 기기는 로그아웃, 이 기기는 유지
+                    ss.token = storage.create_session(ss.user, keep=ss.keep_login)  # 다른 기기는 로그아웃, 이 기기는 유지
                     ss.token_out = ss.token
                     set_status("비밀번호를 바꿨어요. 다른 기기에서는 다시 로그인해야 해요.")
                     st.rerun()
@@ -1589,7 +1605,8 @@ def render_actions(record: dict, info: dict) -> None:
         with next(left), st.container(key="act_origin_main" if not apply_url else "act_origin"):
             st.link_button("공고 원문 ↗", record["url"], width="stretch")
     with next(left).popover("복사·공유", width="stretch"):
-        st.caption("정리 내용: 오른쪽 위 복사 아이콘을 누르세요.")
+        st.caption("정리 내용")
+        _copy_button(text=copy_text(record), label="정리 내용 복사", key="copy_summary", default=None)
         st.code(copy_text(record), language=None)
         if not record.get("sample"):
             render_share(record)
@@ -1630,6 +1647,7 @@ def render_share(record: dict) -> None:
                 unsafe_allow_html=True)
     key = f"share_code_{record.get('id') or record.get('url')}"
     if ss.get(key):
+        _copy_button(text=share_url(ss[key]), label="링크 복사", key="copy_share", default=None)
         st.code(share_url(ss[key]), language=None)
         return
     if st.button("공유 링크 만들기", key="make_share", width="stretch"):
@@ -2010,6 +2028,10 @@ def render_statusbar() -> None:
 _local_storage = components.declare_component(
     "local_storage", path=str(Path(__file__).parent / "components" / "local_storage")
 )
+# 항상 보이는 '복사' 버튼 (정리 내용·공유 링크). 클립보드가 막힌 브라우저에서도 복사되도록 예비 방법 포함
+_copy_button = components.declare_component(
+    "copy_button", path=str(Path(__file__).parent / "components" / "copy_button")
+)
 # 휴대폰용 '복사한 주소로 바로 분석' 버튼 (render_toolbar에서 사용)
 _clipboard = components.declare_component(
     "clipboard", path=str(Path(__file__).parent / "components" / "clipboard")
@@ -2047,7 +2069,7 @@ def sync_browser_storage() -> None:
     elif payload is not None:
         ss.browser_snapshot = payload
     with st.container(key="storage_box"):
-        result = _local_storage(save=payload, token=ss.token_out, key="local_storage", default=None)
+        result = _local_storage(save=payload, token=ss.token_out, keep=ss.keep_login, key="local_storage", default=None)
     ss.token_out = None  # 한 번 보냈으면 그대로 둠
     if ss.storage_loaded or not isinstance(result, dict):
         return
@@ -2058,9 +2080,10 @@ def sync_browser_storage() -> None:
     # 로그인 유지: 브라우저에 남은 토큰이 아직 유효하면 그 계정으로
     token = result.get("token")
     if token:
-        username = storage.user_from_session(token)
-        if username:
-            ss.user, ss.token = username, token
+        session = storage.session_info(token, touch=True)
+        if session:
+            ss.user, ss.token = session[0], token
+            ss.keep_login = session[1]
         else:
             ss.token_out = ""  # 만료됐거나 서버가 초기화돼 없어진 토큰은 지움
             set_status("로그인이 만료됐어요. 다시 로그인해 주세요.")
@@ -2113,6 +2136,7 @@ def scroll_to_top_once() -> None:
 
 # ── 화면 조립 ────────────────────────────────────────────
 # 왼쪽: 사이드바(보관함 메뉴·공고 찾기) / 위: 고정 입력 줄 / 가운데: 보관함(카드·캘린더) 또는 공고 상세
+check_idle_logout()
 open_pending_share()
 render_sidebar()
 render_logo("main")

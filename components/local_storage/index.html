@@ -5,6 +5,7 @@
       → {"uid": 무작위 번호, "data": 백업 문자열 또는 null}
     uid가 없으면 새로 만들어 보관합니다. 서버의 SQLite에서 이 번호별로 목록을 따로 저장합니다.
   - 로그인 유지: args.token이 문자열이면 저장, 빈 문자열이면 지움(로그아웃). 처음 보고할 때 token도 함께 보냄
+    args.keep이 true면 localStorage(브라우저를 닫아도 남음), 아니면 sessionStorage(이 탭을 닫으면 사라짐, 12-12)
   - 그 뒤로는 파이썬이 args.save로 넘긴 목록을 백업으로 저장만 함
     (서버가 다시 시작돼 SQLite 파일이 지워져도 이 백업으로 되살림)
 -->
@@ -50,8 +51,9 @@
     const args = event.data.args || {};
     if (typeof args.token === "string") {
       try {
-        if (args.token) window.localStorage.setItem(TOKEN_KEY, args.token);
-        else window.localStorage.removeItem(TOKEN_KEY);
+        window.localStorage.removeItem(TOKEN_KEY);
+        window.sessionStorage.removeItem(TOKEN_KEY);
+        if (args.token) (args.keep ? window.localStorage : window.sessionStorage).setItem(TOKEN_KEY, args.token);
       } catch (e) { /* 저장소가 막힌 브라우저 */ }
     }
     if (typeof args.save === "string") {
@@ -60,7 +62,9 @@
     if (!reported) {
       reported = true;
       let token = null;
-      try { token = window.localStorage.getItem(TOKEN_KEY); } catch (e) { token = null; }
+      try {
+        token = window.localStorage.getItem(TOKEN_KEY) || window.sessionStorage.getItem(TOKEN_KEY);
+      } catch (e) { token = null; }
       send("streamlit:setComponentValue", { value: { uid: readUid(), data: readStored(), token: token }, dataType: "json" });
     }
   });

@@ -36,7 +36,10 @@ LOGIN_FAIL_LIMIT = 10           # 아이디 하나당
 LOGIN_FAIL_WINDOW = timedelta(minutes=15)  # 이 시간 안에 이만큼 틀리면 잠시 잠금 (새로고침해도 유지)
 USERNAME_PATTERN = re.compile(r"[a-z0-9_]{4,20}")  # 아이디: 영문 소문자·숫자·밑줄 4~20자
 MIN_PASSWORD = 8
-SESSION_DAYS = 30
+SESSION_DAYS = 30               # '로그인 유지'를 고른 경우
+IDLE_MINUTES = 30               # '로그인 유지'를 안 고르면 이 시간 동안 아무것도 안 누를 때 자동 로그아웃 (12-12)
+SHORT_SESSION_HOURS = 12        # '로그인 유지'를 안 고른 로그인의 최대 길이 (계속 써도 이만큼 지나면 다시 로그인)
+TOUCH_EVERY = timedelta(minutes=1)  # 마지막 사용 시각은 1분에 한 번만 기록 (누를 때마다 DB에 쓰지 않게)
 MEMO_MAX = 1000  # 메모 최대 글자 수
 _lock = threading.Lock()  # Streamlit은 방문자마다 다른 스레드에서 돌아서 쓰기를 한 줄로 세움
 
@@ -66,7 +69,9 @@ CREATE TABLE IF NOT EXISTS accounts (
 CREATE TABLE IF NOT EXISTS sessions (
     token_hash TEXT PRIMARY KEY,           -- 로그인 유지 토큰의 SHA-256 (토큰 원본은 브라우저에만)
     username   TEXT NOT NULL REFERENCES accounts(username) ON DELETE CASCADE,
-    expires_at TEXT NOT NULL
+    expires_at TEXT NOT NULL,
+    keep       INTEGER NOT NULL DEFAULT 1, -- 1 = 로그인 유지(30일), 0 = 30분 쉬면 자동 로그아웃
+    last_seen  TEXT                        -- 마지막으로 화면을 누른 시각 (UTC)
 );
 CREATE TABLE IF NOT EXISTS login_failures (
     username  TEXT NOT NULL,               -- 로그인에 실패한 아이디
@@ -120,6 +125,12 @@ def _connect():
             conn.execute("ALTER TABLE records ADD COLUMN memo TEXT NOT NULL DEFAULT ''")
         if "docs_done" not in columns:  # 12-11 제출 서류 체크리스트
             conn.execute("ALTER TABLE records ADD COLUMN docs_done TEXT NOT NULL DEFAULT '[]'")
+        # 12-12 자동 로그아웃: 예전 로그인은 '로그인 유지'로 간주
+        session_columns = [row[1] for row in conn.execute("PRAGMA table_info(sessions)").fetchall()]
+        if "keep" not in session_columns:
+            conn.execute("ALTER TABLE sessions ADD COLUMN keep INTEGER NOT NULL DEFAULT 1")
+        if "last_seen" not in session_columns:
+            conn.execute("ALTER TABLE sessions ADD COLUMN last_seen TEXT")
         conn.commit()
         _schema_ready.add(target)
     return conn
@@ -356,25 +367,45 @@ def _token_hash(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
-def create_session(username: str) -> str:
+def create_session(username: str, keep: bool = True) -> str:
+    """로그인 토큰을 만듭니다. keep=False(공용 PC)면 IDLE_MINUTES 동안 안 쓰면 끊기고, 최대 SHORT_SESSION_HOURS."""
     token = secrets.token_urlsafe(32)
-    expires = (_now() + timedelta(days=SESSION_DAYS)).isoformat(timespec="seconds")
+    now = _now()
+    life = timedelta(days=SESSION_DAYS) if keep else timedelta(hours=SHORT_SESSION_HOURS)
     with _lock, _db() as conn:
-        conn.execute("DELETE FROM sessions WHERE expires_at < ?", (_now().isoformat(timespec="seconds"),))
-        conn.execute("INSERT INTO sessions (token_hash, username, expires_at) VALUES (?, ?, ?)",
-                     (_token_hash(token), username, expires))
+        conn.execute("DELETE FROM sessions WHERE expires_at < ?", (now.isoformat(timespec="seconds"),))
+        conn.execute("INSERT INTO sessions (token_hash, username, expires_at, keep, last_seen) VALUES (?, ?, ?, ?, ?)",
+                     (_token_hash(token), username, (now + life).isoformat(timespec="seconds"), int(keep),
+                      now.isoformat(timespec="seconds")))
     return token
 
 
-def user_from_session(token: str | None) -> str | None:
+def session_info(token: str | None, touch: bool = False) -> tuple[str, bool] | None:
+    """토큰이 살아 있으면 (아이디, 로그인 유지 여부). 만료됐거나 오래 안 썼으면 지우고 None.
+    touch=True면 지금을 마지막 사용 시각으로 기록 (화면을 누를 때마다 부름)."""
     if not token or len(token) > 200:
         return None
+    now = _now()
     with _lock, _db() as conn:
-        row = conn.execute("SELECT username, expires_at FROM sessions WHERE token_hash = ?",
+        row = conn.execute("SELECT username, expires_at, keep, last_seen FROM sessions WHERE token_hash = ?",
                            (_token_hash(token),)).fetchone()
-    if not row or row[1] < _now().isoformat(timespec="seconds"):
-        return None
-    return row[0]
+        if not row:
+            return None
+        username, expires_at, keep, last_seen = row[0], row[1], bool(row[2]), row[3]
+        idle = (not keep and last_seen
+                and datetime.fromisoformat(last_seen) < now - timedelta(minutes=IDLE_MINUTES))
+        if expires_at < now.isoformat(timespec="seconds") or idle:
+            conn.execute("DELETE FROM sessions WHERE token_hash = ?", (_token_hash(token),))
+            return None
+        if touch and not keep and (not last_seen or datetime.fromisoformat(last_seen) < now - TOUCH_EVERY):
+            conn.execute("UPDATE sessions SET last_seen = ? WHERE token_hash = ?",
+                         (now.isoformat(timespec="seconds"), _token_hash(token)))
+    return username, keep
+
+
+def user_from_session(token: str | None) -> str | None:
+    info = session_info(token)
+    return info[0] if info else None
 
 
 def end_session(token: str | None) -> None:

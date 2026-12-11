@@ -1,0 +1,75 @@
+<!doctype html>
+<!--
+  항상 보이는 '복사' 버튼 (12-12). Streamlit 코드 상자의 복사 아이콘은 마우스를 올려야 보이고,
+  브라우저가 클립보드 쓰기를 막으면 아무 반응 없이 실패해서 따로 만듦.
+  1) navigator.clipboard.writeText  2) 안 되면 숨긴 글 칸을 선택해 document.execCommand('copy')
+  3) 그것도 안 되면 글 칸을 보여 주고 전체 선택 → "Ctrl+C(휴대폰은 길게 눌러 복사)" 안내
+  args: text(복사할 글), label(버튼 글자). 파이썬으로 보내는 값은 없음.
+-->
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  body { margin: 0; font-family: "Pretendard Variable", Pretendard, -apple-system, "Segoe UI", "Malgun Gothic", sans-serif; }
+  .row { display: flex; align-items: center; gap: 8px; }
+  button {
+    flex: none; height: 34px; padding: 0 14px; border-radius: 8px; cursor: pointer;
+    border: 1px solid #E4E4E7; background: #FFFFFF; color: #09090B; font-size: 13px; font-weight: 600;
+    transition: background-color 0.2s ease, border-color 0.2s ease;
+  }
+  button:hover { background: #F4F4F5; }
+  button.done { border-color: #059669; color: #059669; }
+  .msg { font-size: 12px; color: #71717A; }
+  textarea { position: absolute; left: -9999px; width: 1px; height: 1px; }
+  textarea.show { position: static; width: 100%; height: 54px; margin-top: 6px; font-size: 12px;
+                  border: 1px solid #E4E4E7; border-radius: 6px; box-sizing: border-box; }
+</style>
+</head>
+<body>
+<div class="row"><button id="copy" type="button">복사</button><span class="msg" id="msg"></span></div>
+<textarea id="box" readonly></textarea>
+<script>
+  let text = "";
+  const btn = document.getElementById("copy"), msg = document.getElementById("msg"), box = document.getElementById("box");
+
+  function send(type, data) {
+    window.parent.postMessage(Object.assign({ isStreamlitMessage: true, type: type }, data), "*");
+  }
+  function height() { send("streamlit:setFrameHeight", { height: document.body.scrollHeight }); }
+
+  function done() {
+    btn.classList.add("done");
+    msg.textContent = "복사했어요";
+    setTimeout(function () { btn.classList.remove("done"); msg.textContent = ""; }, 2000);
+  }
+  function fallback() {
+    box.value = text;
+    box.select();
+    let ok = false;
+    try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+    if (ok) { done(); return; }
+    box.classList.add("show");  // 직접 복사하도록 글을 보여 주고 전체 선택
+    box.focus(); box.select();
+    msg.textContent = "자동 복사가 막혀 있어요. 아래 글이 선택돼 있으니 Ctrl+C (휴대폰은 길게 눌러 복사)";
+    height();
+  }
+  btn.addEventListener("click", function () {
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard.writeText(text).then(done, fallback);
+    } else {
+      fallback();
+    }
+  });
+
+  window.addEventListener("message", function (event) {
+    if (event.data.type !== "streamlit:render") return;
+    const args = event.data.args || {};
+    text = typeof args.text === "string" ? args.text : "";
+    btn.textContent = args.label || "복사";
+    height();
+  });
+  send("streamlit:componentReady", { apiVersion: 1 });
+  height();
+</script>
+</body>
+</html>
