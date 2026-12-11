@@ -52,6 +52,26 @@ def load_secrets_to_env() -> None:
 
 load_secrets_to_env()
 
+
+def reload_project_modules() -> None:
+    """배포 서버(Streamlit Cloud)는 새 코드를 받아도 이미 불러온 모듈(extractor 등)을 메모리에 그대로 두고
+    app.py만 다시 실행할 때가 있음 → 새 함수를 못 찾아 ImportError (12-11 배포 때 발생).
+    그럴 때만 한 번 전부 다시 불러옴 (평소에는 다시 불러오지 않음: 오류 종류가 새로 만들어져 꼬이기 때문)."""
+    import importlib
+    import sys
+    for name in ("extractor", "fetcher", "parser", "storage", "calendar_export", "ui_theme"):
+        if name in sys.modules:
+            importlib.reload(sys.modules[name])
+
+
+try:
+    import calendar_export as _calendar_check
+    import extractor as _extractor_check
+    import storage as _storage_check
+    _calendar_check.day_off_reason, _extractor_check.list_items, _storage_check.create_share  # noqa: B018
+except AttributeError:
+    reload_project_modules()
+
 from extractor import (  # noqa: E402
     EVIDENCE_FIELDS, MAX_IMAGES, MIN_PASTED_TEXT, NOT_STATED, ExtractError, classify_input, extract_info, extract_info_from_images,
     find_urls, list_items, split_documents,
